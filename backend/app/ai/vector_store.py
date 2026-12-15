@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Protocol, cast
 
 import chromadb
-from chromadb.api.types import Embedding, Metadata
+from chromadb.api.types import Embedding, Include, Metadata
 
 from app.core.config import Settings
 
@@ -117,7 +117,7 @@ class ChromaVectorStore:
             query_embeddings=cast(list[Embedding], [query_embedding]),
             n_results=top_k,
             where=where_filter,
-            include=["documents", "metadatas", "distances"],
+            include=cast(Include, ["documents", "metadatas", "distances"]),
         )
         ids = (results.get("ids") or [[]])[0]
         docs = (results.get("documents") or [[]])[0]
