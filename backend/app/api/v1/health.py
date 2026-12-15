@@ -4,11 +4,11 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import build_response
+from app.api.dependencies import build_response, get_cache_service
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
-from app.core.redis_client import redis_manager
 from app.schemas.common import ApiResponse, HealthStatus
+from app.services.cache_service import CacheService
 
 router = APIRouter(prefix="/health", tags=["Health"])
 
@@ -18,6 +18,7 @@ async def health_check(
     request: Request,
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
+    cache: CacheService = Depends(get_cache_service),
 ) -> ApiResponse[HealthStatus]:
     """Report readiness across database, Redis cache/limiter, and AI configuration."""
     db_ok = False
@@ -27,7 +28,12 @@ async def health_check(
     except Exception:
         db_ok = False
 
-    redis_ok = await redis_manager.ping()
+    redis_ok = False
+    if cache.redis is not None:
+        try:
+            redis_ok = bool(await cache.redis.ping())
+        except Exception:
+            redis_ok = False
     redis_mode = "connected" if redis_ok else ("unavailable" if settings.redis_required else "db_fallback")
     overall = "ok" if db_ok and (redis_ok or not settings.redis_required) else "degraded"
 

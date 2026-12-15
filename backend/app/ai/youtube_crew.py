@@ -1,11 +1,12 @@
 """CrewAI 2-agent YouTube transcript retrieval and topic-structuring pipeline."""
 
 import asyncio
-from dataclasses import dataclass
 import logging
 import os
 import re
+from dataclasses import dataclass
 from urllib.parse import parse_qs, urlparse
+
 from youtube_transcript_api import YouTubeTranscriptApi
 from youtube_transcript_api._errors import (
     NoTranscriptFound,
@@ -126,7 +127,7 @@ class YouTubeTranscriptCrew:
         raw_segments: list[TranscriptSegment],
     ) -> list[TranscriptSegment]:
         """Run CrewAI Agent 1 (Retriever) + Agent 2 (Structurer) using Gemini."""
-        from crewai import Agent, Crew, LLM, Process, Task
+        from crewai import LLM, Agent, Crew, Process, Task
         from crewai.tools import tool
 
         os.environ.setdefault("GEMINI_API_KEY", self.settings.gemini_api_key)

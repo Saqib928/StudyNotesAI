@@ -1,6 +1,7 @@
 """Shared pytest fixtures: in-memory async SQLite, FakeRedis, and isolated FastAPI client."""
 
 from collections.abc import AsyncGenerator
+
 import fakeredis.aioredis
 import pytest
 import pytest_asyncio

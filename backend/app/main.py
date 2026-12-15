@@ -1,8 +1,9 @@
 """FastAPI application factory, lifecycle management, middleware, and error handlers."""
 
+import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-import logging
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 

@@ -1,7 +1,9 @@
 """Repository handling Redis atomic counters and SQLite/Postgres daily_usage sync."""
 
-from datetime import UTC, datetime
+import contextlib
 import logging
+from datetime import UTC, datetime
+
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import select
@@ -44,7 +46,7 @@ class QuotaRepository:
             if seed_value > 0 and not await self.redis.exists(key):
                 await self.redis.set(key, seed_value, exat=expire_at_unix, nx=True)
 
-            count = int(await self.redis.incr(key))
+            count = await self.redis.incr(key)
             if count == 1:
                 if expire_at_unix is not None:
                     await self.redis.expireat(key, expire_at_unix)
@@ -70,10 +72,8 @@ class QuotaRepository:
     async def delete_redis_key(self, key: str) -> None:
         if self.redis is None:
             return
-        try:
+        with contextlib.suppress(RedisError):
             await self.redis.delete(key)
-        except RedisError:
-            pass
 
     async def read_db_count(self, db: AsyncSession, user_key: str, date_utc: str) -> int:
         stmt = select(DailyUsage.request_count).where(
@@ -81,7 +81,7 @@ class QuotaRepository:
             DailyUsage.date_utc == date_utc,
         )
         val = (await db.execute(stmt)).scalar_one_or_none()
-        return int(val) if val is not None else 0
+        return val if val is not None else 0
 
     async def upsert_db_count(self, db: AsyncSession, user_key: str, date_utc: str, count: int) -> None:
         stmt = select(DailyUsage).where(DailyUsage.user_key == user_key, DailyUsage.date_utc == date_utc)

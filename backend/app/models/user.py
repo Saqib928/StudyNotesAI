@@ -1,9 +1,11 @@
 """Unified User (Guest & Registered) and DailyUsage SQLAlchemy ORM models."""
 
-from datetime import UTC, datetime
 import uuid
+from datetime import UTC, datetime
+
 from sqlalchemy import Boolean, DateTime, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
+
 from app.core.database import Base
 
 

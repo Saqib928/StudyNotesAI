@@ -1,7 +1,11 @@
 """Local persistent ChromaDB vector store wrapper with metadata filtering."""
 
 from dataclasses import dataclass
+from typing import cast
+
 import chromadb
+from chromadb.api.types import Embedding, Metadata
+
 from app.core.config import Settings
 
 
@@ -37,14 +41,14 @@ class VectorStore:
         """Index chunk embeddings tagged by source_id and citation label."""
         if not chunk_ids:
             return
-        metadatas = [
-            {"source_id": source_id, "citation_label": citations[idx]}
+        metadatas: list[Metadata] = [
+            cast(Metadata, {"source_id": source_id, "citation_label": citations[idx]})
             for idx in range(len(chunk_ids))
         ]
         self._collection.upsert(
             ids=chunk_ids,
             documents=texts,
-            embeddings=embeddings,
+            embeddings=cast(list[Embedding], embeddings),
             metadatas=metadatas,
         )
 
@@ -57,7 +61,7 @@ class VectorStore:
     ) -> list[RetrievedChunk]:
         """Retrieve top-k relevant chunks filtered strictly to one lecture."""
         results = self._collection.query(
-            query_embeddings=[query_embedding],
+            query_embeddings=cast(list[Embedding], [query_embedding]),
             n_results=top_k,
             where={"source_id": source_id},
             include=["documents", "metadatas", "distances"],

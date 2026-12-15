@@ -1,6 +1,7 @@
 """Unit tests for YouTube URL parsing, SHA-256 deduplication, and chunking."""
 
 import pytest
+
 from app.ai.youtube_crew import TranscriptSegment, extract_video_id, format_timestamp
 from app.core.errors import SourceExtractionError
 from app.services.ingest_service import build_chunks_from_segments, compute_content_hash

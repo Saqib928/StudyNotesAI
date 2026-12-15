@@ -1,7 +1,9 @@
 """Pydantic schemas for flashcard generation and SM-2 spaced repetition reviews."""
 
 from datetime import datetime
+
 from pydantic import BaseModel, Field
+
 from app.ai.sm2 import ReviewRating
 
 

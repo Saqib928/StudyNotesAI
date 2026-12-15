@@ -1,6 +1,7 @@
 """Business logic for frictionless guest sessions, user cache, and JWT upgrades."""
 
 import uuid
+
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 

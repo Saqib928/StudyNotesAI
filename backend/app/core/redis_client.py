@@ -1,8 +1,10 @@
 """Async Redis connection manager with graceful degradation for local dev."""
 
 import logging
+
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
+
 from app.core.config import Settings
 
 logger = logging.getLogger("studynote.redis")

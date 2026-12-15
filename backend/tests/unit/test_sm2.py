@@ -1,6 +1,7 @@
 """Unit tests for deterministic SM-2 spaced repetition math."""
 
 from datetime import UTC, datetime
+
 from app.ai.sm2 import calculate_sm2
 
 

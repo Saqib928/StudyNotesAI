@@ -2,6 +2,7 @@
 
 import hashlib
 import re
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -58,7 +59,7 @@ class RagService:
             raise NotFoundError("Study source not found.")
 
         q_clean = question.strip()
-        q_hash = hashlib.sha256(f"{source.content_hash}:{q_clean.lower()}:{allow_general_ai}".encode("utf-8")).hexdigest()
+        q_hash = hashlib.sha256(f"{source.content_hash}:{q_clean.lower()}:{allow_general_ai}".encode()).hexdigest()
         cache_key = CacheService.key("rag", q_hash)
 
         user_msg = ChatMessage(source_id=source_id, user_key=user_key, role="user", content=q_clean)

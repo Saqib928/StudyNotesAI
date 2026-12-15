@@ -1,6 +1,7 @@
 """Standardized API envelope, quota bar metadata, and health response schemas."""
 
 from typing import Any, Generic, TypeVar
+
 from pydantic import BaseModel, Field
 
 T = TypeVar("T")

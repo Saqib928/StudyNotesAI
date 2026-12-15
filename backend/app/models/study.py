@@ -1,9 +1,11 @@
 """SQLAlchemy ORM models for study sources, chunks, notes, chats, and SM-2 flashcards."""
 
-from datetime import UTC, datetime
 import uuid
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, JSON, String, Text
+from datetime import UTC, datetime
+
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
+
 from app.core.database import Base
 
 

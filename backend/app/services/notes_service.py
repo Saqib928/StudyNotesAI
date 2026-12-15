@@ -1,6 +1,7 @@
 """Structured handwritten study notes generation, caching, windowing, and Markdown export."""
 
 import asyncio
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 

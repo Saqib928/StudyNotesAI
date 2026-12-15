@@ -1,6 +1,7 @@
 """Flashcard generation and deterministic SM-2 spaced repetition scheduling."""
 
 from datetime import UTC, datetime
+
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession

@@ -1,6 +1,7 @@
 """Database repository for users, guest sessions, and ownership migration."""
 
 from datetime import UTC, datetime
+
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -63,19 +64,17 @@ class UserRepository:
         return user
 
     async def get_study_counts(self, db: AsyncSession, user_key: str) -> tuple[int, int]:
-        source_count = int(
-            (await db.execute(select(func.count(StudySource.id)).where(StudySource.user_key == user_key))).scalar_one()
-        )
-        due_count = int(
-            (
-                await db.execute(
-                    select(func.count(Flashcard.id)).where(
-                        Flashcard.user_key == user_key,
-                        Flashcard.next_review_at <= datetime.now(UTC),
-                    )
+        source_count = (
+            await db.execute(select(func.count(StudySource.id)).where(StudySource.user_key == user_key))
+        ).scalar_one()
+        due_count = (
+            await db.execute(
+                select(func.count(Flashcard.id)).where(
+                    Flashcard.user_key == user_key,
+                    Flashcard.next_review_at <= datetime.now(UTC),
                 )
-            ).scalar_one()
-        )
+            )
+        ).scalar_one()
         return source_count, due_count
 
     async def transfer_ownership(self, db: AsyncSession, *, from_key: str, to_key: str) -> int:
@@ -86,4 +85,4 @@ class UserRepository:
         await db.execute(update(ChatMessage).where(ChatMessage.user_key == from_key).values(user_key=to_key))
         await db.execute(update(Flashcard).where(Flashcard.user_key == from_key).values(user_key=to_key))
         await db.commit()
-        return int(src_res.rowcount or 0)
+        return int(getattr(src_res, "rowcount", 0) or 0)

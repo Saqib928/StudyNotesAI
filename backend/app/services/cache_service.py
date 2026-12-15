@@ -1,8 +1,10 @@
 """Focused Redis JSON cache and singleflight lock helper."""
 
+import contextlib
 import json
 import logging
 from typing import Any
+
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
@@ -45,10 +47,8 @@ class CacheService:
     async def delete(self, cache_key: str) -> None:
         if self.redis is None:
             return
-        try:
+        with contextlib.suppress(RedisError):
             await self.redis.delete(cache_key)
-        except RedisError:
-            pass
 
     async def acquire_lock(self, lock_key: str, ttl_seconds: int = 90) -> bool:
         if self.redis is None:

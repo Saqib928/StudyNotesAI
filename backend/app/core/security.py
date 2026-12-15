@@ -1,11 +1,13 @@
 """Password hashing, JWT bearer tokens, and guest key generation."""
 
-from datetime import UTC, datetime, timedelta
 import hashlib
 import re
 import uuid
+from datetime import UTC, datetime, timedelta
+
 import bcrypt
 import jwt
+
 from app.core.config import get_settings
 from app.core.errors import UnauthorizedError
 
@@ -67,4 +69,4 @@ def is_valid_user_key(value: str | None) -> bool:
 def hash_ip(client_ip: str | None) -> str:
     """One-way salted hash of client IP for privacy-safe abuse protection."""
     secret = get_settings().jwt_secret_key
-    return hashlib.sha256(f"{client_ip or 'unknown'}:{secret}".encode("utf-8")).hexdigest()[:24]
+    return hashlib.sha256(f"{client_ip or 'unknown'}:{secret}".encode()).hexdigest()[:24]

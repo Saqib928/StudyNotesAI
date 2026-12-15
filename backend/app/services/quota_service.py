@@ -1,6 +1,7 @@
 """Business logic for daily 40/day quota, RPM burst protection, and usage merging."""
 
 from datetime import UTC, datetime, timedelta
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings

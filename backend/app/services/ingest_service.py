@@ -1,8 +1,9 @@
 """Lecture ingestion service: YouTube (CrewAI), PDF (pypdf), Raw Text, SHA-256 dedupe, and ChromaDB."""
 
 import hashlib
-from io import BytesIO
 import re
+from io import BytesIO
+
 from pypdf import PdfReader
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
