@@ -1,16 +1,14 @@
 """Flashcard generation and deterministic SM-2 spaced repetition scheduling."""
 
-from datetime import UTC, datetime
-
 from pydantic import BaseModel, Field
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.gemini_client import GeminiClient
-from app.ai.prompts import build_flashcards_prompt
+from app.ai.prompts import FLASHCARDS_SYSTEM_INSTRUCTION, build_flashcards_prompt
 from app.ai.sm2 import ReviewRating, calculate_sm2
 from app.core.errors import NotFoundError
-from app.models.study import Flashcard, StudySource
+from app.models.study import Flashcard
+from app.repositories.study_repo import StudyRepository
 from app.schemas.common import QuotaInfo
 from app.schemas.flashcard import FlashcardResponse
 from app.services.cache_service import CacheService
@@ -35,10 +33,12 @@ class FlashcardService:
         cache: CacheService,
         quota_service: QuotaService,
         gemini: GeminiClient,
+        study_repo: StudyRepository | None = None,
     ) -> None:
         self.cache = cache
         self.quota_service = quota_service
         self.gemini = gemini
+        self.study_repo = study_repo or StudyRepository()
 
     async def generate_deck(
         self,
@@ -50,17 +50,11 @@ class FlashcardService:
         source_id: str,
         count: int,
     ) -> tuple[list[FlashcardResponse], QuotaInfo, bool]:
-        source = (
-            await db.execute(
-                select(StudySource).where(StudySource.id == source_id, StudySource.user_key == user_key)
-            )
-        ).scalar_one_or_none()
+        source = await self.study_repo.get_source(db, source_id=source_id, user_key=user_key)
         if source is None:
             raise NotFoundError("Study source not found.")
 
-        existing = (
-            await db.execute(select(Flashcard).where(Flashcard.source_id == source_id, Flashcard.user_key == user_key))
-        ).scalars().all()
+        existing = await self.study_repo.list_flashcards(db, source_id=source_id, user_key=user_key)
         if existing:
             quota = await self.quota_service.get_status(db, user_key)
             return [self._to_response(c) for c in existing], quota, True
@@ -75,8 +69,16 @@ class FlashcardService:
             quota = await self.quota_service.consume_ai_quota(
                 db, user_key=user_key, is_guest=is_guest, client_ip=client_ip
             )
-            prompt = build_flashcards_prompt(title=source.title, content=source.raw_text[:20000], count=count)
-            deck = await self.gemini.generate_json(prompt, _GeneratedDeck)
+            try:
+                prompt = build_flashcards_prompt(title=source.title, content=source.raw_text[:20000], count=count)
+                deck = await self.gemini.generate_json(
+                    prompt,
+                    _GeneratedDeck,
+                    system_instruction=FLASHCARDS_SYSTEM_INSTRUCTION,
+                )
+            except Exception:
+                await self.quota_service.refund_ai_quota(db, user_key=user_key)
+                raise
             await self.cache.set_json(cache_key, deck.model_dump())
             was_cached = False
 
@@ -98,21 +100,11 @@ class FlashcardService:
         return [self._to_response(r) for r in rows], quota, was_cached
 
     async def list_due(self, db: AsyncSession, *, user_key: str, source_id: str | None = None) -> list[FlashcardResponse]:
-        now = datetime.now(UTC)
-        stmt = select(Flashcard).where(Flashcard.user_key == user_key, Flashcard.next_review_at <= now)
-        if source_id:
-            stmt = stmt.where(Flashcard.source_id == source_id)
-        rows = (await db.execute(stmt.order_by(Flashcard.next_review_at.asc()))).scalars().all()
+        rows = await self.study_repo.list_due_flashcards(db, user_key=user_key, source_id=source_id)
         return [self._to_response(r) for r in rows]
 
     async def list_by_source(self, db: AsyncSession, *, user_key: str, source_id: str) -> list[FlashcardResponse]:
-        rows = (
-            await db.execute(
-                select(Flashcard)
-                .where(Flashcard.user_key == user_key, Flashcard.source_id == source_id)
-                .order_by(Flashcard.created_at.asc())
-            )
-        ).scalars().all()
+        rows = await self.study_repo.list_flashcards(db, source_id=source_id, user_key=user_key)
         return [self._to_response(r) for r in rows]
 
     async def review_card(
@@ -123,9 +115,7 @@ class FlashcardService:
         card_id: str,
         rating: ReviewRating,
     ) -> FlashcardResponse:
-        card = (
-            await db.execute(select(Flashcard).where(Flashcard.id == card_id, Flashcard.user_key == user_key))
-        ).scalar_one_or_none()
+        card = await self.study_repo.get_flashcard(db, card_id=card_id, user_key=user_key)
         if card is None:
             raise NotFoundError("Flashcard not found.")
 

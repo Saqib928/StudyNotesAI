@@ -16,8 +16,8 @@ export function NotebookSheet({ source }: NotebookSheetProps) {
   const setExamMode = useWorkspaceStore((s) => s.setExamMode);
   const remaining = useQuotaStore((s) => s.quota.remaining);
 
-  const notesQuery = useStudyNotes(source.id);
-  const { generateNotes, exportMarkdown } = useNotesActions(source.id);
+  const notesQuery = useStudyNotes(source.id, examMode);
+  const { generateNotes, exportMarkdown } = useNotesActions(source.id, examMode);
 
   const activeNotes = notesQuery.data?.notes;
   const isGenerating = generateNotes.isPending;

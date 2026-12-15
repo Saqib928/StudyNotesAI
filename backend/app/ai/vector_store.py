@@ -1,7 +1,8 @@
-"""Local persistent ChromaDB vector store wrapper with metadata filtering."""
+"""VectorStore protocol and non-blocking ChromaDB persistent implementation."""
 
+import asyncio
 from dataclasses import dataclass
-from typing import cast
+from typing import Protocol, cast
 
 import chromadb
 from chromadb.api.types import Embedding, Metadata
@@ -11,15 +12,43 @@ from app.core.config import Settings
 
 @dataclass
 class RetrievedChunk:
-    """Single vector search hit with citation metadata and distance score."""
+    """Single vector search hit with source/citation metadata and cosine distance."""
 
+    chunk_id: str
+    source_id: str
     text: str
     citation_label: str
     distance: float
 
 
-class VectorStore:
-    """Encapsulates ChromaDB operations so vector backend remains swappable."""
+class VectorStorePort(Protocol):
+    """Dependency-inversion port so ChromaDB can be swapped for pgvector/Qdrant."""
+
+    async def upsert_chunks(
+        self,
+        *,
+        source_id: str,
+        user_key: str,
+        chunk_ids: list[str],
+        texts: list[str],
+        embeddings: list[list[float]],
+        citations: list[str],
+    ) -> None: ...
+
+    async def query_chunks(
+        self,
+        *,
+        query_embedding: list[float],
+        user_key: str,
+        source_id: str | None = None,
+        top_k: int = 5,
+    ) -> list[RetrievedChunk]: ...
+
+    async def delete_source(self, source_id: str) -> None: ...
+
+
+class ChromaVectorStore:
+    """Thread-offloaded ChromaDB implementation ensuring async FastAPI event loop safety."""
 
     def __init__(self, settings: Settings) -> None:
         settings.ensure_local_dirs()
@@ -29,20 +58,19 @@ class VectorStore:
             metadata={"hnsw:space": "cosine"},
         )
 
-    def upsert_chunks(
+    def _upsert_sync(
         self,
-        *,
         source_id: str,
+        user_key: str,
         chunk_ids: list[str],
         texts: list[str],
         embeddings: list[list[float]],
         citations: list[str],
     ) -> None:
-        """Index chunk embeddings tagged by source_id and citation label."""
         if not chunk_ids:
             return
         metadatas: list[Metadata] = [
-            cast(Metadata, {"source_id": source_id, "citation_label": citations[idx]})
+            cast(Metadata, {"source_id": source_id, "user_key": user_key, "citation_label": citations[idx]})
             for idx in range(len(chunk_ids))
         ]
         self._collection.upsert(
@@ -52,35 +80,79 @@ class VectorStore:
             metadatas=metadatas,
         )
 
-    def query_chunks(
+    async def upsert_chunks(
         self,
         *,
         source_id: str,
+        user_key: str,
+        chunk_ids: list[str],
+        texts: list[str],
+        embeddings: list[list[float]],
+        citations: list[str],
+    ) -> None:
+        """Persist chunk embeddings off the async event loop."""
+        await asyncio.to_thread(
+            self._upsert_sync,
+            source_id,
+            user_key,
+            chunk_ids,
+            texts,
+            embeddings,
+            citations,
+        )
+
+    def _query_sync(
+        self,
         query_embedding: list[float],
-        top_k: int = 5,
+        user_key: str,
+        source_id: str | None,
+        top_k: int,
     ) -> list[RetrievedChunk]:
-        """Retrieve top-k relevant chunks filtered strictly to one lecture."""
+        where_filter: dict = (
+            {"$and": [{"source_id": source_id}, {"user_key": user_key}]}
+            if source_id
+            else {"user_key": user_key}
+        )
         results = self._collection.query(
             query_embeddings=cast(list[Embedding], [query_embedding]),
             n_results=top_k,
-            where={"source_id": source_id},
+            where=where_filter,
             include=["documents", "metadatas", "distances"],
         )
+        ids = (results.get("ids") or [[]])[0]
         docs = (results.get("documents") or [[]])[0]
         metas = (results.get("metadatas") or [[]])[0]
         dists = (results.get("distances") or [[]])[0]
 
         hits: list[RetrievedChunk] = []
-        for doc, meta, dist in zip(docs, metas, dists, strict=False):
+        for cid, doc, meta, dist in zip(ids, docs, metas, dists, strict=False):
+            meta_dict = meta or {}
             hits.append(
                 RetrievedChunk(
+                    chunk_id=str(cid),
+                    source_id=str(meta_dict.get("source_id", source_id or "")),
                     text=doc,
-                    citation_label=str((meta or {}).get("citation_label", "")),
+                    citation_label=str(meta_dict.get("citation_label", "")),
                     distance=float(dist),
                 )
             )
         return hits
 
-    def delete_source(self, source_id: str) -> None:
-        """Remove all indexed vectors belonging to a deleted lecture."""
-        self._collection.delete(where={"source_id": source_id})
+    async def query_chunks(
+        self,
+        *,
+        query_embedding: list[float],
+        user_key: str,
+        source_id: str | None = None,
+        top_k: int = 5,
+    ) -> list[RetrievedChunk]:
+        """Run cosine similarity search scoped by user_key and optional source_id."""
+        return await asyncio.to_thread(self._query_sync, query_embedding, user_key, source_id, top_k)
+
+    async def delete_source(self, source_id: str) -> None:
+        """Delete all vectors belonging to a lecture."""
+        await asyncio.to_thread(self._collection.delete, where={"source_id": source_id})
+
+
+# Backwards-compatible alias
+VectorStore = ChromaVectorStore

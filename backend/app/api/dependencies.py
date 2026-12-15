@@ -1,4 +1,4 @@
-"""FastAPI dependency providers for identity resolution, services, and response envelopes."""
+"""FastAPI dependency providers for identity, singleton AI clients, services, and envelopes."""
 
 from dataclasses import dataclass
 from typing import TypeVar
@@ -6,10 +6,13 @@ from typing import TypeVar
 from fastapi import Depends, Header, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai.gemini_client import GeminiClient
+from app.ai.vector_store import ChromaVectorStore, VectorStorePort
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
 from app.core.redis_client import redis_manager
 from app.repositories.quota_repo import QuotaRepository
+from app.repositories.study_repo import StudyRepository
 from app.repositories.user_repo import UserRepository
 from app.schemas.auth import CachedUserProfile
 from app.schemas.common import ApiResponse, QuotaInfo, ResponseMeta
@@ -34,6 +37,28 @@ def get_cache_service(settings: Settings = Depends(get_settings)) -> CacheServic
 
 def get_quota_service(settings: Settings = Depends(get_settings)) -> QuotaService:
     return QuotaService(settings=settings, repo=QuotaRepository(redis=redis_manager.client))
+
+
+def get_study_repo() -> StudyRepository:
+    return StudyRepository()
+
+
+def get_gemini_client(request: Request, settings: Settings = Depends(get_settings)) -> GeminiClient:
+    """Return lifespan singleton GeminiClient instead of re-instantiating per request."""
+    client = getattr(request.app.state, "gemini_client", None)
+    if client is None:
+        client = GeminiClient(settings)
+        request.app.state.gemini_client = client
+    return client
+
+
+def get_vector_store(request: Request, settings: Settings = Depends(get_settings)) -> VectorStorePort:
+    """Return lifespan singleton VectorStore instead of opening ChromaDB per request."""
+    store = getattr(request.app.state, "vector_store", None)
+    if store is None:
+        store = ChromaVectorStore(settings)
+        request.app.state.vector_store = store
+    return store
 
 
 def get_auth_service(
@@ -102,4 +127,3 @@ def build_response(
         data=data,
         meta=ResponseMeta(request_id=request_id, cached=cached, quota=quota),
     )
-

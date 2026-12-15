@@ -61,6 +61,14 @@ class QuotaRepository:
             logger.warning("redis_incr_failed key=%s error=%s", key, exc)
             return None
 
+    async def decr_redis_counter(self, key: str) -> None:
+        if self.redis is None:
+            return
+        with contextlib.suppress(RedisError):
+            val = await self.redis.get(key)
+            if val is not None and int(val) > 0:
+                await self.redis.decr(key)
+
     async def set_redis_counter(self, key: str, value: int, expire_at_unix: int) -> None:
         if self.redis is None:
             return

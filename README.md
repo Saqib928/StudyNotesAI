@@ -1,28 +1,29 @@
 # StudyNote AI — Adaptive Study Studio
 
-An AI-powered exam preparation platform turning YouTube lectures, PDFs, and transcripts into human-style handwritten study notes, strictly grounded Q&A with timestamp/page citations, and SM-2 spaced-repetition flashcards—protected by Redis atomic daily quotas and multi-layer caching.
+An AI-powered exam preparation platform turning YouTube lectures, PDFs, and transcripts into human-style handwritten study notes, hybrid-RAG grounded Q&A with timestamp/page citations, cross-lecture semantic search, and SM-2 spaced-repetition flashcards—protected by Redis atomic daily quotas and multi-layer caching.
 
 ## Architecture Overview
 
 ```text
 React + TypeScript (Vite / Tailwind / Zustand / TanStack Query)
-        │  X-User-Key + Cookie + Bearer JWT
+        │  X-User-Key + HttpOnly Cookie + Bearer JWT
         ▼
-FastAPI (/api/v1) ──▶ Services (Auth, Quota, Ingest, Notes, RAG, Flashcards, Backup)
+FastAPI (/api/v1) ──▶ Services (Auth, Quota, Ingest, Notes, Hybrid RAG, Flashcards, Backup)
         │                      │
-        │                      ├──▶ CrewAI 2-Agent YouTube Crew + Gemini SDK (JSON repair + retry)
-        │                      ├──▶ ChromaDB (Scoped Vector Retrieval)
-        ▼                      └──▶ SQLAlchemy 2.0 (SQLite Dev / Postgres Prod)
-Redis (Atomic 40/day UTC Quota + RPM Burst Guard + User Cache + Response Cache + Locks)
+        │                      ├──▶ StudyRepository / UserRepository / QuotaRepository
+        │                      ├──▶ CrewAI 2-Agent YouTube Crew + Gemini SDK (system isolation + JSON repair)
+        │                      ├──▶ ChromaVectorStore (Protocol Port, lifespan singleton, thread-offloaded)
+        │                      └──▶ Hybrid Search (Dense Embeddings + Okapi BM25 + Reciprocal Rank Fusion)
+        ▼
+Redis (Atomic 40/day UTC Quota + RPM Guard + User Cache + Response Cache + Singleflight Locks)
 ```
 
 ## Key Engineering Highlights
-- **Atomic Redis Quota & Real-Time Progress Bar:** Enforces 40 AI requests/day UTC (`INCR` + rollback `DECR` + `EXPIREAT 00:00 UTC`), per-minute RPM burst protection, anti-reset IP guard for guests, and live `meta.quota` synchronization across browser tabs.
+- **Hybrid Semantic Search (Dense + BM25 + RRF):** Combines ChromaDB cosine vector search with pure-Python Okapi BM25 lexical scoring (stopword-filtered) via Reciprocal Rank Fusion (`RRF`), powering both Doubt Solver retrieval and cross-lecture Library search (`GET /api/v1/sources/search`).
+- **Atomic Redis Quota & Automatic Refund:** Enforces 40 AI requests/day UTC (`INCR` + rollback `DECR` + `EXPIREAT 00:00 UTC`), RPM burst protection, anti-reset IP guard, automatic quota refunds on upstream `502`/`503` failures, and live cross-tab progress bar sync.
+- **Security & Production Hardening:** Bounded streaming PDF uploads with `%PDF-` magic-byte verification, Gemini `system_instruction` + XML delimiter isolation against prompt injection, fail-fast production JWT secret checks, HTTP security headers (`nosniff`, `DENY`), and strictly typed JSON backup restore with automatic chunk reconstruction.
 - **Zero-Quota Cache Hits & SHA-256 Deduplication:** Normalized content hashing avoids redundant Gemini embeddings, notes generation, and repeat doubt-solver calls.
-- **Frictionless Guest Persistence:** Auto-generated `guest_id` persists via `localStorage` + `HttpOnly` 30-day cookie + Redis user cache; optional username/password upgrade (`bcrypt` + JWT) seamlessly preserves study sources and daily quota.
-- **CrewAI YouTube Pipeline + Fallback:** 2-agent sequential crew (`TranscriptRetrieverAgent` + `TranscriptStructurerAgent`) with deterministic fallback and `422` 1-click transcript paste UI when captions are blocked.
-- **Grounded RAG Guardrail:** Filters ChromaDB strictly by `source_id`, enforces cosine relevance thresholds, cites `[MM:SS]` / `[Page N]`, and blocks hallucinations with `"This isn't covered in your uploaded lecture/notes."`
-- **Deterministic SM-2 & Portable Backups:** Pure Python SM-2 scheduling plus 1-click JSON workspace export/import to protect data on ephemeral free-tier hosts.
+- **Automated Quality & Evals:** GitHub Actions CI ([ci.yml](.github/workflows/ci.yml)) runs `ruff`, `mypy`, `pytest`, `evals.run_rag_eval`, `tsc --noEmit`, `vitest`, and `vite build`.
 
 ## Local Setup (Without Docker)
 
@@ -52,12 +53,14 @@ docker compose up --build
 
 > **Free-Tier Hosting Note:** Ephemeral free containers reset local SQLite `.db` and ChromaDB folders on redeploy. Use **Export JSON Backup** in the Library view to save your lectures, notes, and SM-2 review progress, or set `DATABASE_URL` to a hosted Postgres instance.
 
-## Running Tests & Quality Checks
+## Running Tests, Evals & Quality Checks
 ```powershell
 # Backend
 cd backend
 pytest -v
 ruff check .
+mypy app
+python -m evals.run_rag_eval
 
 # Frontend
 cd frontend

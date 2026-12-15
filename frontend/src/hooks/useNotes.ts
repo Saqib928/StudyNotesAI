@@ -4,23 +4,23 @@ import { notesApi } from '../api/notes';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import type { ExamMode } from '../types';
 
-export function useStudyNotes(sourceId: string | null) {
+export function useStudyNotes(sourceId: string | null, examMode: ExamMode) {
   return useQuery({
-    queryKey: ['notes', sourceId],
+    queryKey: ['notes', sourceId, examMode],
     enabled: Boolean(sourceId),
-    queryFn: async () => (await notesApi.get(sourceId!)).data,
+    queryFn: async () => (await notesApi.get(sourceId!, examMode)).data,
     retry: false,
   });
 }
 
-export function useNotesActions(sourceId: string | null) {
+export function useNotesActions(sourceId: string | null, examMode: ExamMode) {
   const queryClient = useQueryClient();
   const pushToast = useWorkspaceStore((s) => s.pushToast);
 
   const generateNotes = useMutation({
-    mutationFn: (examMode: ExamMode) => notesApi.generate(sourceId!, examMode),
-    onSuccess: (res) => {
-      queryClient.setQueryData(['notes', sourceId], res.data);
+    mutationFn: (targetMode: ExamMode) => notesApi.generate(sourceId!, targetMode),
+    onSuccess: (res, targetMode) => {
+      queryClient.setQueryData(['notes', sourceId, targetMode], res.data);
       pushToast('success', res.meta.cached ? 'Notes loaded from cache.' : 'Handwritten notes generated!');
     },
     onError: (err) => pushToast('error', err instanceof ApiError ? err.message : 'Note generation failed.'),
@@ -29,7 +29,7 @@ export function useNotesActions(sourceId: string | null) {
   const exportMarkdown = async () => {
     if (!sourceId) return;
     try {
-      const md = await notesApi.downloadMarkdown(sourceId);
+      const md = await notesApi.downloadMarkdown(sourceId, examMode);
       const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');

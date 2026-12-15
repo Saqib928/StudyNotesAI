@@ -1,4 +1,4 @@
-"""Integration tests for notes generation, grounded RAG guardrail, SM-2 review, and backup."""
+"""Integration tests for ingestion, hybrid search, notes modes, guardrail, SM-2, and typed backup."""
 
 from collections.abc import AsyncGenerator
 
@@ -12,7 +12,7 @@ from app.api.dependencies import get_cache_service, get_quota_service
 from app.api.v1.chat import get_rag_service
 from app.api.v1.flashcards import get_flashcard_service
 from app.api.v1.notes import get_notes_service
-from app.api.v1.sources import get_ingest_service
+from app.api.v1.sources import get_ingest_service, get_search_rag_service
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
 from app.main import create_app
@@ -27,13 +27,16 @@ from app.services.rag_service import RagService
 
 
 class _MockGemini:
+    def is_configured(self) -> bool:
+        return True
+
     async def embed_texts(self, texts: list[str]) -> list[list[float]]:
         return [[0.1, 0.2, 0.3] for _ in texts]
 
-    async def generate_text(self, prompt: str, *, temperature: float = 0.2) -> str:
+    async def generate_text(self, prompt: str, *, system_instruction: str | None = None, temperature: float = 0.2) -> str:
         return "Raft prevents split-brain using majority quorums [08:15]."
 
-    async def generate_json(self, prompt: str, schema):
+    async def generate_json(self, prompt: str, schema, *, system_instruction: str | None = None):
         if schema is StudyNotesPayload:
             return StudyNotesPayload(
                 subject="Distributed Systems",
@@ -65,14 +68,29 @@ class _MockVectorStore:
     def __init__(self) -> None:
         self.return_far_distance = False
 
-    def upsert_chunks(self, **kwargs) -> None:
+    async def upsert_chunks(self, **kwargs) -> None:
         return None
 
-    def query_chunks(self, *, source_id: str, query_embedding: list[float], top_k: int = 5) -> list[RetrievedChunk]:
+    async def query_chunks(
+        self,
+        *,
+        query_embedding: list[float],
+        user_key: str,
+        source_id: str | None = None,
+        top_k: int = 5,
+    ) -> list[RetrievedChunk]:
         dist = 0.95 if self.return_far_distance else 0.15
-        return [RetrievedChunk(text="Raft requires N/2+1 quorums.", citation_label="[08:15]", distance=dist)]
+        return [
+            RetrievedChunk(
+                chunk_id="mock_chunk_1",
+                source_id=source_id or "mock_src",
+                text="Raft requires N/2+1 quorums.",
+                citation_label="[08:15]",
+                distance=dist,
+            )
+        ]
 
-    def delete_source(self, source_id: str) -> None:
+    async def delete_source(self, source_id: str) -> None:
         return None
 
 
@@ -91,6 +109,14 @@ async def test_full_study_pipeline_and_guardrail(
     async def override_db() -> AsyncGenerator[AsyncSession, None]:
         yield db_session
 
+    rag_svc = RagService(
+        settings=test_settings,
+        cache=cache,
+        quota_service=quota_service,
+        gemini=mock_gemini,  # type: ignore[arg-type]
+        vector_store=mock_vec,
+    )
+
     app.dependency_overrides[get_db] = override_db
     app.dependency_overrides[get_settings] = lambda: test_settings
     app.dependency_overrides[get_cache_service] = lambda: cache
@@ -100,7 +126,7 @@ async def test_full_study_pipeline_and_guardrail(
         cache=cache,
         quota_service=quota_service,
         gemini=mock_gemini,  # type: ignore[arg-type]
-        vector_store=mock_vec,  # type: ignore[arg-type]
+        vector_store=mock_vec,
     )
     app.dependency_overrides[get_notes_service] = lambda: NotesService(
         settings=test_settings,
@@ -108,13 +134,8 @@ async def test_full_study_pipeline_and_guardrail(
         quota_service=quota_service,
         gemini=mock_gemini,  # type: ignore[arg-type]
     )
-    app.dependency_overrides[get_rag_service] = lambda: RagService(
-        settings=test_settings,
-        cache=cache,
-        quota_service=quota_service,
-        gemini=mock_gemini,  # type: ignore[arg-type]
-        vector_store=mock_vec,  # type: ignore[arg-type]
-    )
+    app.dependency_overrides[get_rag_service] = lambda: rag_svc
+    app.dependency_overrides[get_search_rag_service] = lambda: rag_svc
     app.dependency_overrides[get_flashcard_service] = lambda: FlashcardService(
         cache=cache,
         quota_service=quota_service,
@@ -136,21 +157,25 @@ async def test_full_study_pipeline_and_guardrail(
         source_id = ingest_res.json()["data"]["id"]
         assert ingest_res.json()["meta"]["quota"]["remaining"] == 39
 
-        # 2. Generate notes (1 quota used -> 38 remaining); second call hits cache (0 quota)
+        # 2. Hybrid semantic search across lectures (0 quota used)
+        search_res = await client.get("/api/v1/sources/search", params={"q": "quorums"})
+        assert search_res.status_code == 200
+        assert len(search_res.json()["data"]) >= 1
+        assert search_res.json()["data"][0]["source_id"] == source_id
+
+        # 3. Generate notes + fetch by exam_mode
         notes_res = await client.post(
             "/api/v1/notes/generate",
             json={"source_id": source_id, "exam_mode": "quick_revision"},
         )
         assert notes_res.status_code == 200
         assert notes_res.json()["meta"]["quota"]["remaining"] == 38
-        cached_notes = await client.post(
-            "/api/v1/notes/generate",
-            json={"source_id": source_id, "exam_mode": "quick_revision"},
-        )
-        assert cached_notes.json()["meta"]["cached"] is True
-        assert cached_notes.json()["meta"]["quota"]["remaining"] == 38
 
-        # 3. Grounded doubt-solver & Not-in-lecture guardrail
+        get_notes_res = await client.get(f"/api/v1/notes/{source_id}", params={"exam_mode": "quick_revision"})
+        assert get_notes_res.status_code == 200
+        assert get_notes_res.json()["data"]["exam_mode"] == "quick_revision"
+
+        # 4. Grounded doubt-solver & Not-in-lecture guardrail
         rag_res = await client.post(
             "/api/v1/chat/ask",
             json={"source_id": source_id, "question": "How does Raft prevent split-brain?"},
@@ -168,7 +193,7 @@ async def test_full_study_pipeline_and_guardrail(
         assert guard_res.json()["data"]["guardrail_triggered"] is True
         assert "isn't covered" in guard_res.json()["data"]["content"].lower()
 
-        # 4. Generate flashcards + submit SM-2 review + export backup
+        # 5. Generate flashcards + SM-2 review + typed backup export/import
         cards_res = await client.post("/api/v1/flashcards/generate", json={"source_id": source_id, "count": 5})
         assert cards_res.status_code == 200
         card_id = cards_res.json()["data"][0]["id"]
@@ -180,6 +205,11 @@ async def test_full_study_pipeline_and_guardrail(
 
         backup_res = await client.get("/api/v1/backup/export")
         assert backup_res.status_code == 200
-        assert len(backup_res.json()["data"]["sources"]) == 1
+        bundle = backup_res.json()["data"]
+        assert len(bundle["sources"]) == 1
+
+        import_res = await client.post("/api/v1/backup/import", json=bundle)
+        assert import_res.status_code == 200
+        assert import_res.json()["data"]["imported_sources"] == 1
 
     app.dependency_overrides.clear()

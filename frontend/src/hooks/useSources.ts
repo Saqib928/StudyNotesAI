@@ -11,6 +11,16 @@ export function useSourcesList() {
   });
 }
 
+export function useSemanticSearch(query: string, enabled: boolean) {
+  const trimmed = query.trim();
+  return useQuery({
+    queryKey: ['sources', 'search', trimmed],
+    enabled: enabled && trimmed.length >= 2,
+    queryFn: async () => (await sourcesApi.semanticSearch(trimmed)).data,
+    staleTime: 60_000,
+  });
+}
+
 export function useIngestSource() {
   const queryClient = useQueryClient();
   const setActiveSourceId = useWorkspaceStore((s) => s.setActiveSourceId);

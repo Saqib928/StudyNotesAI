@@ -54,3 +54,17 @@ async def test_db_fallback_works_without_redis(db_session: AsyncSession) -> None
     with pytest.raises(DailyQuotaExceededError):
         await service.consume_ai_quota(db_session, user_key="guest_offline1", is_guest=True)
 
+
+@pytest.mark.asyncio
+async def test_refund_restores_quota_after_upstream_failure(db_session: AsyncSession, fake_redis) -> None:
+    settings = Settings(daily_ai_limit=10, rpm_limit=10, database_url="sqlite+aiosqlite:///:memory:")
+    service = QuotaService(settings=settings, repo=QuotaRepository(redis=fake_redis))
+
+    after_consume = await service.consume_ai_quota(db_session, user_key="guest_refund12", is_guest=True)
+    assert after_consume.used == 1
+    await service.refund_ai_quota(db_session, user_key="guest_refund12")
+
+    after_refund = await service.get_status(db_session, "guest_refund12")
+    assert after_refund.used == 0
+    assert after_refund.remaining == 10
+

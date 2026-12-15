@@ -62,7 +62,12 @@ class NotFoundError(AppException):
 
 class SourceExtractionError(AppException):
     def __init__(self, code: str, message: str, details: dict[str, Any] | None = None) -> None:
-        super().__init__(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, code=code, message=message, details=details)
+        super().__init__(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, code=code, message=message, details=details)
+
+
+class PayloadTooLargeError(AppException):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(status_code=status.HTTP_413_CONTENT_TOO_LARGE, code=code, message=message)
 
 
 class DailyQuotaExceededError(AppException):
@@ -118,7 +123,7 @@ def register_exception_handlers(app: FastAPI) -> None:
     async def on_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
         req_id = getattr(request.state, "request_id", "unknown")
         fields = [{"field": ".".join(str(p) for p in e.get("loc", [])), "msg": e.get("msg", "")} for e in exc.errors()]
-        return _error_json(status.HTTP_422_UNPROCESSABLE_ENTITY, ErrorCode.VALIDATION_ERROR, "Invalid request data.", {"fields": fields}, req_id)
+        return _error_json(status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.VALIDATION_ERROR, "Invalid request data.", {"fields": fields}, req_id)
 
     @app.exception_handler(Exception)
     async def on_unexpected_error(request: Request, exc: Exception) -> JSONResponse:

@@ -5,15 +5,15 @@ import re
 from io import BytesIO
 
 from pypdf import PdfReader
-from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.gemini_client import GeminiClient
-from app.ai.vector_store import VectorStore
+from app.ai.vector_store import VectorStorePort
 from app.ai.youtube_crew import TranscriptSegment, YouTubeTranscriptCrew, format_timestamp
 from app.core.config import Settings
-from app.core.errors import ErrorCode, NotFoundError, SourceExtractionError
+from app.core.errors import ErrorCode, NotFoundError, PayloadTooLargeError, SourceExtractionError
 from app.models.study import SourceChunk, StudySource
+from app.repositories.study_repo import StudyRepository
 from app.schemas.common import QuotaInfo
 from app.schemas.source import SourceDetail, SourceSummary
 from app.services.cache_service import CacheService
@@ -23,11 +23,17 @@ from app.services.quota_service import QuotaService
 def compute_content_hash(text: str) -> str:
     """Normalize whitespace/casing and compute deterministic SHA-256 content_hash."""
     normalized = re.sub(r"\s+", " ", text.strip().lower())
-    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    return hashlib.sha256(normalized.encode()).hexdigest()
 
 
 def extract_pdf_pages(file_bytes: bytes) -> tuple[str, list[tuple[int, str]], int]:
-    """Extract selectable text per page from PDF; reject scanned/empty PDFs (<50 chars)."""
+    """Validate %PDF- magic header and extract text per page; reject scanned PDFs (<50 chars)."""
+    if not file_bytes.lstrip().startswith(b"%PDF-"):
+        raise SourceExtractionError(
+            ErrorCode.PDF_NO_EXTRACTABLE_TEXT,
+            "Invalid file format. Please upload a valid PDF file.",
+        )
+
     try:
         reader = PdfReader(BytesIO(file_bytes))
     except Exception as exc:
@@ -118,13 +124,15 @@ class IngestService:
         cache: CacheService,
         quota_service: QuotaService,
         gemini: GeminiClient,
-        vector_store: VectorStore,
+        vector_store: VectorStorePort,
+        study_repo: StudyRepository | None = None,
     ) -> None:
         self.settings = settings
         self.cache = cache
         self.quota_service = quota_service
         self.gemini = gemini
         self.vector_store = vector_store
+        self.study_repo = study_repo or StudyRepository()
         self.youtube_crew = YouTubeTranscriptCrew(settings)
 
     async def ingest_youtube_or_text(
@@ -191,7 +199,7 @@ class IngestService:
         subject: str,
     ) -> tuple[SourceDetail, QuotaInfo, bool]:
         if len(file_bytes) > self.settings.max_pdf_bytes:
-            raise SourceExtractionError(
+            raise PayloadTooLargeError(
                 ErrorCode.PDF_TOO_LARGE,
                 f"PDF exceeds maximum allowed size of {self.settings.max_pdf_size_mb} MB.",
             )
@@ -212,42 +220,27 @@ class IngestService:
         )
 
     async def list_sources(self, db: AsyncSession, user_key: str) -> list[SourceSummary]:
-        rows = (
-            await db.execute(
-                select(StudySource)
-                .where(StudySource.user_key == user_key)
-                .order_by(StudySource.created_at.desc())
+        rows_with_counts = await self.study_repo.list_sources_with_counts(db, user_key)
+        return [
+            SourceSummary(
+                id=row.id,
+                source_type=row.source_type,
+                title=row.title,
+                subject=row.subject,
+                source_ref=row.source_ref,
+                duration_or_pages=row.duration_or_pages,
+                was_truncated=row.was_truncated,
+                chunk_count=cnt,
+                created_at=row.created_at,
             )
-        ).scalars().all()
-        summaries: list[SourceSummary] = []
-        for row in rows:
-            cnt = int(
-                (await db.execute(select(func.count(SourceChunk.id)).where(SourceChunk.source_id == row.id))).scalar_one()
-            )
-            summaries.append(
-                SourceSummary(
-                    id=row.id,
-                    source_type=row.source_type,
-                    title=row.title,
-                    subject=row.subject,
-                    source_ref=row.source_ref,
-                    duration_or_pages=row.duration_or_pages,
-                    was_truncated=row.was_truncated,
-                    chunk_count=cnt,
-                    created_at=row.created_at,
-                )
-            )
-        return summaries
+            for row, cnt in rows_with_counts
+        ]
 
     async def delete_source(self, db: AsyncSession, *, user_key: str, source_id: str) -> None:
-        source = (
-            await db.execute(
-                select(StudySource).where(StudySource.id == source_id, StudySource.user_key == user_key)
-            )
-        ).scalar_one_or_none()
+        source = await self.study_repo.get_source(db, source_id=source_id, user_key=user_key)
         if source is None:
             raise NotFoundError("Study source not found.")
-        self.vector_store.delete_source(source_id)
+        await self.vector_store.delete_source(source_id)
         await db.delete(source)
         await db.commit()
         await self.cache.delete(CacheService.key("user", user_key))
@@ -271,15 +264,9 @@ class IngestService:
         bounded_text = raw_text[: self.settings.max_transcript_chars]
         content_hash = compute_content_hash(bounded_text)
 
-        existing = (
-            await db.execute(
-                select(StudySource).where(StudySource.user_key == user_key, StudySource.content_hash == content_hash)
-            )
-        ).scalar_one_or_none()
+        existing = await self.study_repo.find_source_by_hash(db, user_key=user_key, content_hash=content_hash)
         if existing is not None:
-            cnt = int(
-                (await db.execute(select(func.count(SourceChunk.id)).where(SourceChunk.source_id == existing.id))).scalar_one()
-            )
+            cnt = await self.study_repo.count_source_chunks(db, existing.id)
             quota = await self.quota_service.get_status(db, user_key)
             return (
                 SourceDetail(
@@ -303,23 +290,22 @@ class IngestService:
             db, user_key=user_key, is_guest=is_guest, client_ip=client_ip
         )
 
-        source = StudySource(
-            user_key=user_key,
-            source_type=source_type,
-            title=title,
-            subject=subject,
-            source_ref=source_ref,
-            content_hash=content_hash,
-            raw_text=bounded_text,
-            duration_or_pages=duration_or_pages,
-            was_truncated=was_truncated,
-        )
-        db.add(source)
-        await db.flush()
+        try:
+            source = StudySource(
+                user_key=user_key,
+                source_type=source_type,
+                title=title,
+                subject=subject,
+                source_ref=source_ref,
+                content_hash=content_hash,
+                raw_text=bounded_text,
+                duration_or_pages=duration_or_pages,
+                was_truncated=was_truncated,
+            )
+            db.add(source)
+            await db.flush()
 
-        chunk_rows: list[SourceChunk] = []
-        for idx, ch in enumerate(chunks):
-            chunk_rows.append(
+            chunk_rows = [
                 SourceChunk(
                     source_id=source.id,
                     chunk_index=idx,
@@ -328,21 +314,27 @@ class IngestService:
                     page_num=ch["page_num"],
                     citation_label=ch["citation_label"],
                 )
+                for idx, ch in enumerate(chunks)
+            ]
+            db.add_all(chunk_rows)
+            await db.flush()
+
+            embeddings = await self.gemini.embed_texts([c.text for c in chunk_rows])
+            await self.vector_store.upsert_chunks(
+                source_id=source.id,
+                user_key=user_key,
+                chunk_ids=[c.id for c in chunk_rows],
+                texts=[c.text for c in chunk_rows],
+                embeddings=embeddings,
+                citations=[c.citation_label for c in chunk_rows],
             )
-        db.add_all(chunk_rows)
-        await db.flush()
+            await db.commit()
+            await db.refresh(source)
+        except Exception:
+            await db.rollback()
+            await self.quota_service.refund_ai_quota(db, user_key=user_key)
+            raise
 
-        embeddings = await self.gemini.embed_texts([c.text for c in chunk_rows])
-        self.vector_store.upsert_chunks(
-            source_id=source.id,
-            chunk_ids=[c.id for c in chunk_rows],
-            texts=[c.text for c in chunk_rows],
-            embeddings=embeddings,
-            citations=[c.citation_label for c in chunk_rows],
-        )
-
-        await db.commit()
-        await db.refresh(source)
         await self.cache.delete(CacheService.key("user", user_key))
 
         return (

@@ -1,8 +1,13 @@
 import { apiRequest } from './client';
-import type { SourceDetail, SourceSummary } from '../types';
+import type { SemanticSearchHit, SourceDetail, SourceSummary } from '../types';
 
 export const sourcesApi = {
   list: () => apiRequest<SourceSummary[]>('/sources'),
+  semanticSearch: (query: string, sourceId?: string) => {
+    const params = new URLSearchParams({ q: query });
+    if (sourceId) params.set('source_id', sourceId);
+    return apiRequest<SemanticSearchHit[]>(`/sources/search?${params.toString()}`);
+  },
   ingestYoutube: (youtubeUrl: string, title?: string, subject?: string) =>
     apiRequest<SourceDetail>('/sources/ingest', {
       method: 'POST',

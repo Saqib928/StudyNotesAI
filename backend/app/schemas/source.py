@@ -1,4 +1,4 @@
-"""Pydantic DTOs for multi-source lecture ingestion (YouTube, PDF, Pasted Text)."""
+"""Pydantic DTOs for multi-source ingestion and cross-lecture semantic search."""
 
 from datetime import datetime
 from typing import Literal
@@ -43,3 +43,16 @@ class SourceDetail(SourceSummary):
 
     content_hash: str
     deduplicated: bool = False
+
+
+class SemanticSearchHit(BaseModel):
+    """Ranked semantic search match across the user's ingested lectures."""
+
+    source_id: str
+    source_title: str
+    source_type: str
+    subject: str
+    citation_label: str
+    snippet: str
+    score: float
+    search_mode: Literal["hybrid", "lexical"]

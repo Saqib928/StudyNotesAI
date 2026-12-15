@@ -63,6 +63,17 @@ export interface SourceDetail extends SourceSummary {
   deduplicated: boolean;
 }
 
+export interface SemanticSearchHit {
+  source_id: string;
+  source_title: string;
+  source_type: SourceType;
+  subject: string;
+  citation_label: string;
+  snippet: string;
+  score: number;
+  search_mode: 'hybrid' | 'lexical';
+}
+
 export interface NoteSection {
   topic_heading: string;
   time_ref: string;

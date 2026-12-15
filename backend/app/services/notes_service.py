@@ -2,14 +2,14 @@
 
 import asyncio
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.gemini_client import GeminiClient
-from app.ai.prompts import build_notes_prompt
+from app.ai.prompts import NOTES_SYSTEM_INSTRUCTION, build_notes_prompt
 from app.core.config import Settings
-from app.core.errors import NotFoundError
+from app.core.errors import ConflictError, NotFoundError
 from app.models.study import StudyNote, StudySource
+from app.repositories.study_repo import StudyRepository
 from app.schemas.common import QuotaInfo
 from app.schemas.note import NoteSection, StudyNoteResponse, StudyNotesPayload
 from app.services.cache_service import CacheService
@@ -25,11 +25,13 @@ class NotesService:
         cache: CacheService,
         quota_service: QuotaService,
         gemini: GeminiClient,
+        study_repo: StudyRepository | None = None,
     ) -> None:
         self.settings = settings
         self.cache = cache
         self.quota_service = quota_service
         self.gemini = gemini
+        self.study_repo = study_repo or StudyRepository()
 
     async def generate_notes(
         self,
@@ -41,36 +43,14 @@ class NotesService:
         source_id: str,
         exam_mode: str,
     ) -> tuple[StudyNoteResponse, QuotaInfo, bool]:
-        source = (
-            await db.execute(
-                select(StudySource).where(StudySource.id == source_id, StudySource.user_key == user_key)
-            )
-        ).scalar_one_or_none()
+        source = await self.study_repo.get_source(db, source_id=source_id, user_key=user_key)
         if source is None:
             raise NotFoundError("Study source not found.")
 
-        existing = (
-            await db.execute(
-                select(StudyNote).where(
-                    StudyNote.source_id == source_id,
-                    StudyNote.user_key == user_key,
-                    StudyNote.exam_mode == exam_mode,
-                )
-            )
-        ).scalar_one_or_none()
+        existing = await self.study_repo.get_note(db, source_id=source_id, user_key=user_key, exam_mode=exam_mode)
         if existing is not None:
             quota = await self.quota_service.get_status(db, user_key)
-            return (
-                StudyNoteResponse(
-                    id=existing.id,
-                    source_id=existing.source_id,
-                    exam_mode=existing.exam_mode,
-                    notes=StudyNotesPayload(**existing.payload_json),
-                    created_at=existing.created_at,
-                ),
-                quota,
-                True,
-            )
+            return self._to_response(existing), quota, True
 
         cache_key = CacheService.key("notes", source.content_hash, exam_mode)
         cached_payload = await self.cache.get_json(cache_key)
@@ -86,25 +66,19 @@ class NotesService:
             await db.commit()
             await db.refresh(note_row)
             quota = await self.quota_service.get_status(db, user_key)
-            return (
-                StudyNoteResponse(
-                    id=note_row.id,
-                    source_id=note_row.source_id,
-                    exam_mode=note_row.exam_mode,
-                    notes=StudyNotesPayload(**cached_payload),
-                    created_at=note_row.created_at,
-                ),
-                quota,
-                True,
-            )
-
-        quota = await self.quota_service.consume_ai_quota(
-            db, user_key=user_key, is_guest=is_guest, client_ip=client_ip
-        )
+            return self._to_response(note_row), quota, True
 
         lock_key = CacheService.key("lock", "notes", f"{source.content_hash}:{exam_mode}")
-        await self.cache.acquire_lock(lock_key)
+        if not await self.cache.acquire_lock(lock_key):
+            raise ConflictError("Notes generation for this lecture is already in progress. Please wait a few seconds.")
+
+        quota_charged = False
         try:
+            quota = await self.quota_service.consume_ai_quota(
+                db, user_key=user_key, is_guest=is_guest, client_ip=client_ip
+            )
+            quota_charged = True
+
             payload = await self._generate_windowed_notes(source, exam_mode)
             payload_dict = payload.model_dump()
             await self.cache.set_json(cache_key, payload_dict)
@@ -120,37 +94,27 @@ class NotesService:
             await db.commit()
             await db.refresh(note_row)
 
-            return (
-                StudyNoteResponse(
-                    id=note_row.id,
-                    source_id=note_row.source_id,
-                    exam_mode=note_row.exam_mode,
-                    notes=payload,
-                    created_at=note_row.created_at,
-                ),
-                quota,
-                False,
-            )
+            return self._to_response(note_row), quota, False
+        except Exception:
+            await db.rollback()
+            if quota_charged:
+                await self.quota_service.refund_ai_quota(db, user_key=user_key)
+            raise
         finally:
             await self.cache.release_lock(lock_key)
 
-    async def get_notes(self, db: AsyncSession, *, user_key: str, source_id: str) -> StudyNoteResponse:
-        note = (
-            await db.execute(
-                select(StudyNote)
-                .where(StudyNote.source_id == source_id, StudyNote.user_key == user_key)
-                .order_by(StudyNote.created_at.desc())
-            )
-        ).scalars().first()
+    async def get_notes(
+        self,
+        db: AsyncSession,
+        *,
+        user_key: str,
+        source_id: str,
+        exam_mode: str | None = None,
+    ) -> StudyNoteResponse:
+        note = await self.study_repo.get_note(db, source_id=source_id, user_key=user_key, exam_mode=exam_mode)
         if note is None:
-            raise NotFoundError("No generated notes found for this lecture yet.")
-        return StudyNoteResponse(
-            id=note.id,
-            source_id=note.source_id,
-            exam_mode=note.exam_mode,
-            notes=StudyNotesPayload(**note.payload_json),
-            created_at=note.created_at,
-        )
+            raise NotFoundError("No generated notes found for this lecture mode yet.")
+        return self._to_response(note)
 
     def to_markdown(self, notes: StudyNotesPayload) -> str:
         """Render structured notes into clean portable Markdown."""
@@ -182,7 +146,11 @@ class NotesService:
                 exam_mode=exam_mode,
                 transcript_window=win,
             )
-            part = await self.gemini.generate_json(prompt, StudyNotesPayload)
+            part = await self.gemini.generate_json(
+                prompt,
+                StudyNotesPayload,
+                system_instruction=NOTES_SYSTEM_INSTRUCTION,
+            )
             merged_sections.extend(part.sections)
 
         return StudyNotesPayload(
@@ -190,4 +158,14 @@ class NotesService:
             lecture_title=source.title,
             exam_mode="quick_revision" if exam_mode == "quick_revision" else "exam_detailed",
             sections=merged_sections[:30],
+        )
+
+    @staticmethod
+    def _to_response(row: StudyNote) -> StudyNoteResponse:
+        return StudyNoteResponse(
+            id=row.id,
+            source_id=row.source_id,
+            exam_mode="quick_revision" if row.exam_mode == "quick_revision" else "exam_detailed",
+            notes=StudyNotesPayload(**row.payload_json),
+            created_at=row.created_at,
         )

@@ -3,7 +3,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -53,6 +53,13 @@ class Settings(BaseSettings):
     jwt_expire_minutes: int = Field(default=10080, ge=5)
     guest_cookie_name: str = "studynote_guest_id"
     guest_cookie_max_age_days: int = Field(default=30, ge=1, le=365)
+
+    @model_validator(mode="after")
+    def validate_production_secrets(self) -> "Settings":
+        """Fail fast if production runs with the insecure default JWT secret."""
+        if self.is_production and self.jwt_secret_key.startswith("dev-secret"):
+            raise ValueError("JWT_SECRET_KEY must be overridden in production.")
+        return self
 
     @property
     def cors_origins_list(self) -> list[str]:

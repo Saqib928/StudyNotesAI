@@ -9,10 +9,12 @@ from app.api.dependencies import (
     build_response,
     get_cache_service,
     get_current_identity,
+    get_gemini_client,
     get_quota_service,
+    get_study_repo,
 )
-from app.core.config import Settings, get_settings
 from app.core.database import get_db
+from app.repositories.study_repo import StudyRepository
 from app.schemas.common import ApiResponse
 from app.schemas.flashcard import (
     FlashcardResponse,
@@ -27,11 +29,17 @@ router = APIRouter(prefix="/flashcards", tags=["Flashcards"])
 
 
 def get_flashcard_service(
-    settings: Settings = Depends(get_settings),
     cache: CacheService = Depends(get_cache_service),
     quota_service: QuotaService = Depends(get_quota_service),
+    gemini: GeminiClient = Depends(get_gemini_client),
+    study_repo: StudyRepository = Depends(get_study_repo),
 ) -> FlashcardService:
-    return FlashcardService(cache=cache, quota_service=quota_service, gemini=GeminiClient(settings))
+    return FlashcardService(
+        cache=cache,
+        quota_service=quota_service,
+        gemini=gemini,
+        study_repo=study_repo,
+    )
 
 
 @router.post("/generate", response_model=ApiResponse[list[FlashcardResponse]])

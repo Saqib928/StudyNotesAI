@@ -95,6 +95,16 @@ class QuotaService:
         await self.repo.upsert_db_count(db, user_key, date_str, new_count)
         return build_quota_info(used=new_count, limit=limit, now=now)
 
+    async def refund_ai_quota(self, db: AsyncSession, *, user_key: str) -> None:
+        """Roll back 1 daily quota unit if an upstream Gemini call fails with 502/503."""
+        now = datetime.now(UTC)
+        date_str = _utc_today(now)
+        daily_key = CacheService.key("quota", user_key, date_str)
+        await self.repo.decr_redis_counter(daily_key)
+        db_used = await self.repo.read_db_count(db, user_key, date_str)
+        if db_used > 0:
+            await self.repo.upsert_db_count(db, user_key, date_str, db_used - 1)
+
     async def merge_usage(self, db: AsyncSession, *, from_key: str, to_key: str) -> None:
         if from_key == to_key:
             return

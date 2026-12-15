@@ -4,16 +4,20 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.gemini_client import GeminiClient
-from app.ai.vector_store import VectorStore
+from app.ai.vector_store import VectorStorePort
 from app.api.dependencies import (
     RequestIdentity,
     build_response,
     get_cache_service,
     get_current_identity,
+    get_gemini_client,
     get_quota_service,
+    get_study_repo,
+    get_vector_store,
 )
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
+from app.repositories.study_repo import StudyRepository
 from app.schemas.chat import AskDoubtRequest, ChatMessageResponse
 from app.schemas.common import ApiResponse
 from app.services.cache_service import CacheService
@@ -27,13 +31,17 @@ def get_rag_service(
     settings: Settings = Depends(get_settings),
     cache: CacheService = Depends(get_cache_service),
     quota_service: QuotaService = Depends(get_quota_service),
+    gemini: GeminiClient = Depends(get_gemini_client),
+    vector_store: VectorStorePort = Depends(get_vector_store),
+    study_repo: StudyRepository = Depends(get_study_repo),
 ) -> RagService:
     return RagService(
         settings=settings,
         cache=cache,
         quota_service=quota_service,
-        gemini=GeminiClient(settings),
-        vector_store=VectorStore(settings),
+        gemini=gemini,
+        vector_store=vector_store,
+        study_repo=study_repo,
     )
 
 

@@ -1,6 +1,6 @@
-"""Study notes generation, retrieval, and Markdown export endpoints."""
+"""Study notes generation, mode-aware retrieval, and Markdown export endpoints."""
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import PlainTextResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,10 +10,13 @@ from app.api.dependencies import (
     build_response,
     get_cache_service,
     get_current_identity,
+    get_gemini_client,
     get_quota_service,
+    get_study_repo,
 )
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
+from app.repositories.study_repo import StudyRepository
 from app.schemas.common import ApiResponse
 from app.schemas.note import GenerateNotesRequest, StudyNoteResponse
 from app.services.cache_service import CacheService
@@ -27,8 +30,16 @@ def get_notes_service(
     settings: Settings = Depends(get_settings),
     cache: CacheService = Depends(get_cache_service),
     quota_service: QuotaService = Depends(get_quota_service),
+    gemini: GeminiClient = Depends(get_gemini_client),
+    study_repo: StudyRepository = Depends(get_study_repo),
 ) -> NotesService:
-    return NotesService(settings=settings, cache=cache, quota_service=quota_service, gemini=GeminiClient(settings))
+    return NotesService(
+        settings=settings,
+        cache=cache,
+        quota_service=quota_service,
+        gemini=gemini,
+        study_repo=study_repo,
+    )
 
 
 @router.post("/generate", response_model=ApiResponse[StudyNoteResponse])
@@ -55,24 +66,36 @@ async def generate_notes(
 async def get_notes(
     source_id: str,
     request: Request,
+    exam_mode: str | None = Query(default=None),
     identity: RequestIdentity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_db),
     service: NotesService = Depends(get_notes_service),
 ) -> ApiResponse[StudyNoteResponse]:
-    """Fetch saved study notes for a lecture."""
-    note = await service.get_notes(db, user_key=identity.profile.user_key, source_id=source_id)
+    """Fetch saved study notes for a lecture, optionally filtered by exam_mode."""
+    note = await service.get_notes(
+        db,
+        user_key=identity.profile.user_key,
+        source_id=source_id,
+        exam_mode=exam_mode,
+    )
     return build_response(request, note)
 
 
 @router.get("/{source_id}/export")
 async def export_markdown(
     source_id: str,
+    exam_mode: str | None = Query(default=None),
     identity: RequestIdentity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_db),
     service: NotesService = Depends(get_notes_service),
 ) -> PlainTextResponse:
     """Download portable Markdown (.md) study notes."""
-    note = await service.get_notes(db, user_key=identity.profile.user_key, source_id=source_id)
+    note = await service.get_notes(
+        db,
+        user_key=identity.profile.user_key,
+        source_id=source_id,
+        exam_mode=exam_mode,
+    )
     md = service.to_markdown(note.notes)
     return PlainTextResponse(
         content=md,

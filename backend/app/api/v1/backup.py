@@ -3,7 +3,15 @@
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import RequestIdentity, build_response, get_current_identity
+from app.ai.gemini_client import GeminiClient
+from app.ai.vector_store import VectorStorePort
+from app.api.dependencies import (
+    RequestIdentity,
+    build_response,
+    get_current_identity,
+    get_gemini_client,
+    get_vector_store,
+)
 from app.core.database import get_db
 from app.schemas.backup import WorkspaceBackupBundle
 from app.schemas.common import ApiResponse
@@ -29,7 +37,13 @@ async def import_backup(
     request: Request,
     identity: RequestIdentity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_db),
+    gemini: GeminiClient = Depends(get_gemini_client),
+    vector_store: VectorStorePort = Depends(get_vector_store),
 ) -> ApiResponse[dict[str, int]]:
-    """Restore a previously exported workspace JSON bundle."""
-    result = await BackupService().import_workspace(db, user_key=identity.profile.user_key, bundle=bundle)
+    """Restore a workspace JSON bundle and rebuild searchable chunks."""
+    result = await BackupService(gemini=gemini, vector_store=vector_store).import_workspace(
+        db,
+        user_key=identity.profile.user_key,
+        bundle=bundle,
+    )
     return build_response(request, result)

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Eye, EyeOff, Layers, Loader2, Sparkles } from 'lucide-react';
 import { useFlashcards } from '../../hooks/useStudyData';
 import { useQuotaStore } from '../../store/useQuotaStore';
@@ -34,22 +34,27 @@ export function FlashcardDeck({ sourceId, onlyDue = false }: FlashcardDeckProps)
     setShowAnswer(false);
   }, [index, sourceId]);
 
-  const handleRate = (rating: ReviewRating) => {
-    if (!current || reviewMutation.isPending) return;
-    reviewMutation.mutate(
-      { cardId: current.id, rating },
-      {
-        onSuccess: () => {
-          setShowAnswer(false);
-          setIndex((prev) => (prev + 1 < cards.length ? prev + 1 : 0));
+  const handleRate = useCallback(
+    (rating: ReviewRating) => {
+      if (!current || reviewMutation.isPending) return;
+      reviewMutation.mutate(
+        { cardId: current.id, rating },
+        {
+          onSuccess: () => {
+            setShowAnswer(false);
+            setIndex((prev) => (prev + 1 < cards.length ? prev + 1 : 0));
+          },
         },
-      },
-    );
-  };
+      );
+    },
+    [current, reviewMutation, cards.length],
+  );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!current) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
       if (e.key === '1') handleRate('Again');
       if (e.key === '2') handleRate('Hard');
       if (e.key === '3') handleRate('Good');
@@ -57,7 +62,7 @@ export function FlashcardDeck({ sourceId, onlyDue = false }: FlashcardDeckProps)
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  }, [current, handleRate]);
 
   if (!cards.length) {
     return (

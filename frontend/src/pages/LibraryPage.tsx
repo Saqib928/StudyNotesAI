@@ -1,12 +1,12 @@
 import { useState, type ChangeEvent } from 'react';
-import { Download, Library, Search, Trash2, Upload } from 'lucide-react';
+import { Download, Library, Loader2, Search, Sparkles, Trash2, Upload } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { Button } from '../components/common/Button';
 import { EmptyState } from '../components/common/EmptyState';
 import { Navbar } from '../components/layout/Navbar';
 import { Sidebar } from '../components/layout/Sidebar';
 import { ROUTES } from '../config/constants';
-import { useIngestSource, useSourcesList } from '../hooks/useSources';
+import { useIngestSource, useSemanticSearch, useSourcesList } from '../hooks/useSources';
 import { useWorkspaceBackup } from '../hooks/useStudyData';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import type { SourceType, WorkspaceBackupBundle } from '../types';
@@ -20,7 +20,11 @@ export function LibraryPage() {
   const pushToast = useWorkspaceStore((s) => s.pushToast);
 
   const [query, setQuery] = useState('');
+  const [semanticMode, setSemanticMode] = useState(true);
   const [filter, setFilter] = useState<'all' | SourceType>('all');
+
+  const semanticQuery = useSemanticSearch(query, semanticMode);
+  const semanticHits = semanticQuery.data ?? [];
 
   const filtered = sources.filter((src) => {
     const matchesType = filter === 'all' || src.source_type === filter;
@@ -59,7 +63,7 @@ export function LibraryPage() {
             <div>
               <h1 className="font-headline text-headline-lg">Saved Study Library</h1>
               <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Browse your ingested lectures or export/import a portable JSON backup.
+                Search inside lecture concepts using Hybrid Semantic Search or manage portable JSON backups.
               </p>
             </div>
 
@@ -77,16 +81,30 @@ export function LibraryPage() {
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-4">
-            <label className="relative flex items-center w-full max-w-md">
-              <Search className="w-4 h-4 text-light-on-surface-variant dark:text-dark-on-surface-variant absolute left-3.5 pointer-events-none" />
-              <input
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search lectures, topics, or subjects..."
-                className="w-full pl-10 pr-4 py-2 rounded-full bg-light-surface-container-low/85 dark:bg-dark-surface-container-low/85 border border-light-outline-variant dark:border-dark-outline-variant font-body text-body-md shadow-sm focus:border-primary focus:outline-none"
-              />
-            </label>
+            <div className="flex items-center gap-2.5 w-full max-w-xl">
+              <label className="relative flex items-center flex-1">
+                <Search className="w-4 h-4 text-light-on-surface-variant dark:text-dark-on-surface-variant absolute left-3.5 pointer-events-none" />
+                <input
+                  type="search"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder={semanticMode ? 'Semantic search across lecture concepts (e.g. split-brain quorum)...' : 'Filter by lecture title or subject...'}
+                  className="w-full pl-10 pr-4 py-2 rounded-full bg-light-surface-container-low/85 dark:bg-dark-surface-container-low/85 border border-light-outline-variant dark:border-dark-outline-variant font-body text-body-md shadow-sm focus:border-primary focus:outline-none"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => setSemanticMode((v) => !v)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border font-label text-label-md shrink-0 shadow-sm transition-colors ${
+                  semanticMode
+                    ? 'bg-accent-container text-on-accent-container border-accent/40'
+                    : 'bg-light-surface-container-low/85 dark:bg-dark-surface-container-low/85 border-light-outline-variant dark:border-dark-outline-variant'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{semanticMode ? 'Semantic AI' : 'Title Filter'}</span>
+              </button>
+            </div>
 
             <div className="flex items-center gap-2 flex-wrap">
               {(
@@ -112,6 +130,58 @@ export function LibraryPage() {
               ))}
             </div>
           </div>
+
+          {semanticMode && query.trim().length >= 2 && (
+            <section aria-label="Semantic search matches" className="bg-light-surface-container-low/85 dark:bg-dark-surface-container-low/85 backdrop-blur-xl border border-light-outline-variant dark:border-dark-outline-variant rounded-xl p-5 shadow-md flex flex-col gap-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-accent" />
+                  <h2 className="font-title text-title-md">Semantic Concept Matches</h2>
+                </div>
+                {semanticQuery.isFetching && <Loader2 className="w-4 h-4 animate-spin text-primary" />}
+              </div>
+
+              {!semanticQuery.isFetching && semanticHits.length === 0 ? (
+                <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  No matching lecture concepts found for "{query}".
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {semanticHits.map((hit, idx) => (
+                    <div
+                      key={`${hit.source_id}-${idx}`}
+                      className="rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container/60 dark:bg-dark-surface-container/60 p-3.5 flex flex-col justify-between gap-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-title text-title-md truncate">{hit.source_title}</span>
+                        <span className="px-2 py-0.5 rounded-full bg-accent-container text-on-accent-container font-mono text-mono-sm shrink-0">
+                          {hit.citation_label}
+                        </span>
+                      </div>
+                      <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant line-clamp-2">
+                        {hit.snippet}
+                      </p>
+                      <div className="flex items-center justify-between pt-1">
+                        <span className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                          {hit.search_mode.toUpperCase()} • score {hit.score}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveSourceId(hit.source_id);
+                            navigate(ROUTES.WORKSPACE);
+                          }}
+                          className="font-label text-label-md text-primary hover:underline"
+                        >
+                          Jump to Lecture →
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
 
           {filtered.length === 0 ? (
             <EmptyState

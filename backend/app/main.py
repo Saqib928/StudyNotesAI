@@ -1,4 +1,4 @@
-"""FastAPI application factory, lifecycle management, middleware, and error handlers."""
+"""FastAPI application factory, lifecycle singletons, middleware, and error handlers."""
 
 import logging
 from collections.abc import AsyncGenerator
@@ -7,6 +7,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.ai.gemini_client import GeminiClient
+from app.ai.vector_store import ChromaVectorStore
 from app.api.v1.router import api_v1_router
 from app.core.config import get_settings
 from app.core.database import init_db
@@ -21,12 +23,14 @@ def _configure_logging(level_name: str) -> None:
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
-    """Initialize DB schema and Redis connection pool cleanly on startup/shutdown."""
+async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+    """Initialize DB schema, Redis pool, and singleton AI/vector clients."""
     settings = get_settings()
     settings.ensure_local_dirs()
     await init_db()
     await redis_manager.connect(settings)
+    app.state.gemini_client = GeminiClient(settings)
+    app.state.vector_store = ChromaVectorStore(settings)
     yield
     await redis_manager.close()
 
@@ -47,7 +51,6 @@ def create_app() -> FastAPI:
     register_middleware(app)
     register_exception_handlers(app)
 
-    # Register CORSMiddleware last so it wraps outermost and attaches CORS headers even on errors.
     origins = settings.cors_origins_list
     app.add_middleware(
         CORSMiddleware,

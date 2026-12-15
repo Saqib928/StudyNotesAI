@@ -11,7 +11,7 @@ import jwt
 from app.core.config import get_settings
 from app.core.errors import UnauthorizedError
 
-_USER_KEY_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{8,64}$")
+_USER_KEY_PATTERN = re.compile(r"^(?:guest|usr)_[a-zA-Z0-9_-]{6,60}$")
 
 
 def hash_password(password: str) -> str:
