@@ -133,14 +133,15 @@ class YouTubeTranscriptCrew:
         os.environ.setdefault("GEMINI_API_KEY", self.settings.gemini_api_key)
         llm = LLM(model=f"gemini/{self.settings.gemini_model}", api_key=self.settings.gemini_api_key)
 
+        preview_limit = 60
         sample_preview = "\n".join(
-            f"{format_timestamp(seg.start_seconds)} {seg.text}" for seg in raw_segments[:60]
+            f"{format_timestamp(seg.start_seconds)} {seg.text}" for seg in raw_segments[:preview_limit]
         )
 
         @tool("read_transcript_preview")
         def read_transcript_preview(target_video_id: str) -> str:
             """Return timestamped transcript preview for the requested YouTube video."""
-            return f"Video {target_video_id} transcript preview:\n{sample_preview}"
+            return f"Video {target_video_id} transcript preview:\n<transcript_preview>\n{sample_preview}\n</transcript_preview>"
 
         retriever = Agent(
             role="Lecture Transcript Retriever",
@@ -182,4 +183,7 @@ class YouTubeTranscriptCrew:
                 if text.strip():
                     parsed_segments.append(TranscriptSegment(text=text.strip(), start_seconds=secs))
 
-        return parsed_segments if len(parsed_segments) >= 3 else raw_segments
+        if len(parsed_segments) < 3:
+            return raw_segments
+        # Preserve remaining segments beyond preview_limit so long lectures are never truncated.
+        return parsed_segments + raw_segments[preview_limit:]

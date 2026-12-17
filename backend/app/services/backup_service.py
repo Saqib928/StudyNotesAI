@@ -14,6 +14,7 @@ from app.schemas.backup import (
     BackupSourceItem,
     WorkspaceBackupBundle,
 )
+from app.schemas.note import StudyNotesPayload
 from app.services.ingest_service import build_chunks_from_pages
 
 
@@ -53,7 +54,7 @@ class BackupService:
                     source_id=n.source_id,
                     exam_mode="quick_revision" if n.exam_mode == "quick_revision" else "exam_detailed",
                     content_hash=n.content_hash,
-                    payload_json=n.payload_json,
+                    payload_json=StudyNotesPayload(**n.payload_json),
                 )
                 for n in notes
             ],
@@ -136,7 +137,7 @@ class BackupService:
                         user_key=user_key,
                         exam_mode=note.exam_mode,
                         content_hash=note.content_hash,
-                        payload_json=note.payload_json,
+                        payload_json=note.payload_json.model_dump(),
                     )
                 )
 

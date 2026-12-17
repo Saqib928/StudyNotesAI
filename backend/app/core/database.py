@@ -27,7 +27,7 @@ def create_engine_from_settings() -> AsyncEngine:
         connect_args["check_same_thread"] = False
 
     return create_async_engine(
-        settings.database_url,
+        settings.normalized_database_url,
         echo=False,
         future=True,
         connect_args=connect_args,

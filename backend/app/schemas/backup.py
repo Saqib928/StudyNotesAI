@@ -4,6 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.schemas.note import StudyNotesPayload
+
 
 class BackupSourceItem(BaseModel):
     id: str = Field(min_length=1, max_length=64)
@@ -20,7 +22,7 @@ class BackupNoteItem(BaseModel):
     source_id: str = Field(min_length=1, max_length=64)
     exam_mode: Literal["quick_revision", "exam_detailed"]
     content_hash: str = Field(min_length=16, max_length=64)
-    payload_json: dict
+    payload_json: StudyNotesPayload
 
 
 class BackupFlashcardItem(BaseModel):

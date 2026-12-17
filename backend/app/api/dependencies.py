@@ -76,13 +76,23 @@ def _extract_bearer(authorization: str | None) -> str | None:
     return parts[1].strip() or None if len(parts) == 2 and parts[0].lower() == "bearer" else None
 
 
+def _get_client_ip(request: Request) -> str | None:
+    """Resolve real client IP behind reverse proxies (Render, Railway, Nginx)."""
+    forwarded = request.headers.get("X-Forwarded-For")
+    if forwarded:
+        first_ip = forwarded.split(",")[0].strip()
+        if first_ip:
+            return first_ip
+    return request.client.host if request.client else None
+
+
 def _set_guest_cookie(response: Response, guest_key: str, settings: Settings) -> None:
     response.set_cookie(
         key=settings.guest_cookie_name,
         value=guest_key,
         max_age=settings.guest_cookie_max_age_days * 86400,
         httponly=True,
-        samesite="lax",
+        samesite="none" if settings.is_production else "lax",
         secure=settings.is_production,
         path="/",
     )
@@ -99,7 +109,7 @@ async def get_current_identity(
 ) -> RequestIdentity:
     """Resolve JWT user or persistent guest from header/cookie and refresh guest cookie."""
     candidate_guest = x_user_key or request.cookies.get(settings.guest_cookie_name)
-    client_ip = request.client.host if request.client else None
+    client_ip = _get_client_ip(request)
 
     profile, guest_to_set = await auth_service.resolve_identity(
         db,

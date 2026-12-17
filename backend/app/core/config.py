@@ -25,8 +25,8 @@ class Settings(BaseSettings):
 
     # Gemini AI
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
-    gemini_embedding_model: str = "text-embedding-004"
+    gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_embedding_model: str = "gemini-embedding-001"
 
     # CrewAI YouTube Transcript Pipeline
     crewai_enabled: bool = True
@@ -67,9 +67,19 @@ class Settings(BaseSettings):
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
     @property
+    def normalized_database_url(self) -> str:
+        """Auto-upgrade postgres:// or postgresql:// URLs to asyncpg for SQLAlchemy asyncio."""
+        url = self.database_url.strip()
+        if url.startswith("postgres://"):
+            return url.replace("postgres://", "postgresql+asyncpg://", 1)
+        if url.startswith("postgresql://"):
+            return url.replace("postgresql://", "postgresql+asyncpg://", 1)
+        return url
+
+    @property
     def is_sqlite(self) -> bool:
         """Detect SQLite backend so driver-specific options stay isolated."""
-        return self.database_url.startswith("sqlite")
+        return self.normalized_database_url.startswith("sqlite")
 
     @property
     def is_production(self) -> bool:

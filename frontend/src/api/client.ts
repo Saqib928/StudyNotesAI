@@ -65,6 +65,9 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   const json = await res.json().catch(() => null);
 
   if (!res.ok || !json || json.success === false) {
+    if (res.status === 401) {
+      useAuthStore.getState().logout();
+    }
     const errDetail: ApiErrorDetail = json?.error || {
       code: `HTTP_${res.status}`,
       message: res.statusText || 'Request failed.',
