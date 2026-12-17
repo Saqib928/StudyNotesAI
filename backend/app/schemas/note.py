@@ -9,12 +9,12 @@ from pydantic import BaseModel, Field
 class NoteSection(BaseModel):
     """Single topic block rendered on the handwritten notebook sheet."""
 
-    topic_heading: str = Field(min_length=1, max_length=200)
+    topic_heading: str = Field(min_length=1, max_length=255)
     time_ref: str = Field(default="", max_length=64)
-    key_points: list[str] = Field(min_length=1, max_length=12)
-    highlighted_phrases: list[str] = Field(default_factory=list, max_length=8)
-    definition_or_formula: str | None = Field(default=None, max_length=500)
-    exam_tip: str = Field(default="", max_length=400)
+    key_points: list[str] = Field(min_length=1, max_length=25)
+    highlighted_phrases: list[str] = Field(default_factory=list, max_length=15)
+    definition_or_formula: str | None = Field(default=None, max_length=1200)
+    exam_tip: str = Field(default="", max_length=800)
 
 
 class StudyNotesPayload(BaseModel):
