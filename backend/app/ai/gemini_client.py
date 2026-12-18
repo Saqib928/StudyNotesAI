@@ -62,7 +62,7 @@ class GeminiClient:
             active_model = models[min(attempt, len(models) - 1)]
             started = time.perf_counter()
             try:
-                result = await asyncio.to_thread(fn, active_model)
+                result = await asyncio.wait_for(asyncio.to_thread(fn, active_model), timeout=35.0)
                 latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
                 logger.info("llm_call op=%s model=%s latency_ms=%s attempt=%s", operation, active_model, latency_ms, attempt + 1)
                 return result
@@ -118,7 +118,6 @@ class GeminiClient:
                 config=types.GenerateContentConfig(
                     temperature=temperature,
                     system_instruction=system_instruction,
-                    http_options=types.HttpOptions(timeout=30000),
                 ),
             )
             self._log_usage("generate_text", res)
@@ -145,8 +144,7 @@ class GeminiClient:
                     temperature=0.2,
                     system_instruction=system_instruction,
                     response_mime_type="application/json",
-                    response_json_schema=gemini_schema,
-                    http_options=types.HttpOptions(timeout=30000),
+                    response_schema=gemini_schema,
                 ),
             )
             self._log_usage("generate_json", res)
