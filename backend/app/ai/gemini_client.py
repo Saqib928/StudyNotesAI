@@ -5,7 +5,7 @@ import json
 import logging
 import random
 import time
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
 from google import genai
 from google.genai import types
@@ -95,7 +95,7 @@ class GeminiClient:
         def _call(_model: str):
             res = client.models.embed_content(
                 model=self.settings.gemini_embedding_model,
-                contents=texts,
+                contents=cast(types.ContentListUnion, texts),
             )
             return [list(emb.values or []) for emb in (res.embeddings or [])]
 
