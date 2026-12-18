@@ -16,9 +16,9 @@ from app.services.quota_service import QuotaService
 
 
 class _GeneratedCard(BaseModel):
-    question: str = Field(min_length=3, max_length=400)
-    answer: str = Field(min_length=3, max_length=600)
-    citation_label: str = Field(default="", max_length=32)
+    question: str = Field(min_length=3, max_length=800)
+    answer: str = Field(min_length=3, max_length=1500)
+    citation_label: str = Field(default="", max_length=64)
 
 
 class _GeneratedDeck(BaseModel):

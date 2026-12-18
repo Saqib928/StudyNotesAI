@@ -24,9 +24,6 @@ export function NotebookSheet({ source }: NotebookSheetProps) {
 
   const handleModeSwitch = (mode: ExamMode) => {
     setExamMode(mode);
-    if (remaining > 0) {
-      generateNotes.mutate(mode);
-    }
   };
 
   return (
@@ -76,10 +73,16 @@ export function NotebookSheet({ source }: NotebookSheetProps) {
         </div>
       </div>
 
-      {!activeNotes ? (
+      {notesQuery.isLoading ? (
+        <EmptyState
+          icon={<Loader2 className="w-6 h-6 animate-spin text-primary" />}
+          title="Loading Study Notes"
+          description={`Checking saved ${examMode === 'quick_revision' ? 'Quick Revision' : 'Exam Detailed'} notes for this lecture...`}
+        />
+      ) : !activeNotes ? (
         <EmptyState
           icon={<Sparkles className="w-6 h-6" />}
-          title="Generate Handwritten Study Notes"
+          title={`Generate ${examMode === 'quick_revision' ? 'Quick Revision' : 'Exam Detailed'} Notes`}
           description="Transform this lecture into ruled notebook sheets with highlighted key exam concepts, timestamps, and exam tips."
           action={
             <Button onClick={() => generateNotes.mutate(examMode)} disabled={isGenerating || remaining <= 0}>
