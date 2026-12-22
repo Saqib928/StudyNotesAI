@@ -5,7 +5,7 @@ import json
 import logging
 import random
 import time
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
 from google import genai
 from google.genai import types
@@ -46,15 +46,15 @@ class GeminiClient:
             raise AIServiceUnavailableError("GEMINI_API_KEY is not configured.")
         return self._client
 
-    def _candidate_models(self) -> list[str]:
-        seen = [self.settings.gemini_model]
-        for fallback in _FALLBACK_MODELS:
-            if fallback not in seen:
-                seen.append(fallback)
+    def _candidate_models(self, model_override: str | None = None) -> list[str]:
+        seen: list[str] = []
+        for candidate in (model_override, self.settings.gemini_model, *_FALLBACK_MODELS):
+            if candidate and candidate not in seen:
+                seen.append(candidate)
         return seen
 
-    async def _with_backoff(self, operation: str, fn):
-        models = self._candidate_models()
+    async def _with_backoff(self, operation: str, fn, *, model_override: str | None = None):
+        models = self._candidate_models(model_override)
         last_exc: Exception | None = None
         for attempt, base_delay in enumerate((0.0, *_RETRY_DELAYS)):
             if base_delay > 0:
@@ -76,15 +76,13 @@ class GeminiClient:
         raise AIServiceUnavailableError(f"Gemini request failed after retries: {last_exc}")
 
     @staticmethod
-    def _log_usage(operation: str, response: object) -> None:
+    def _extract_usage(operation: str, response: object) -> tuple[int, int]:
         usage = getattr(response, "usage_metadata", None)
+        prompt_toks = int(getattr(usage, "prompt_token_count", 0) or 0) if usage is not None else 0
+        output_toks = int(getattr(usage, "candidates_token_count", 0) or 0) if usage is not None else 0
         if usage is not None:
-            logger.info(
-                "llm_tokens op=%s prompt_tokens=%s output_tokens=%s",
-                operation,
-                getattr(usage, "prompt_token_count", 0),
-                getattr(usage, "candidates_token_count", 0),
-            )
+            logger.info("llm_tokens op=%s prompt_tokens=%s output_tokens=%s", operation, prompt_toks, output_toks)
+        return prompt_toks, output_toks
 
     async def embed_texts(self, texts: list[str]) -> list[list[float]]:
         """Generate embedding vectors for a batch of text chunks."""
@@ -95,20 +93,21 @@ class GeminiClient:
         def _call(_model: str):
             res = client.models.embed_content(
                 model=self.settings.gemini_embedding_model,
-                contents=texts,
+                contents=cast(Any, texts),
             )
             return [list(emb.values or []) for emb in (res.embeddings or [])]
 
         return await self._with_backoff("embed_content", _call)
 
-    async def generate_text(
+    async def generate_text_with_telemetry(
         self,
         prompt: str,
         *,
         system_instruction: str | None = None,
         temperature: float = 0.2,
-    ) -> str:
-        """Generate text with strict system instruction isolation and retry/fallback."""
+        model_override: str | None = None,
+    ) -> tuple[str, int, int]:
+        """Generate text with model routing override and return (text, prompt_tokens, output_tokens)."""
         client = self._require_client()
 
         def _call(active_model: str):
@@ -120,10 +119,27 @@ class GeminiClient:
                     system_instruction=system_instruction,
                 ),
             )
-            self._log_usage("generate_text", res)
-            return (res.text or "").strip()
+            prompt_toks, output_toks = self._extract_usage("generate_text", res)
+            return (res.text or "").strip(), prompt_toks, output_toks
 
-        return await self._with_backoff("generate_text", _call)
+        return await self._with_backoff("generate_text", _call, model_override=model_override)
+
+    async def generate_text(
+        self,
+        prompt: str,
+        *,
+        system_instruction: str | None = None,
+        temperature: float = 0.2,
+        model_override: str | None = None,
+    ) -> str:
+        """Generate text with strict system instruction isolation and retry/fallback."""
+        text, _, _ = await self.generate_text_with_telemetry(
+            prompt,
+            system_instruction=system_instruction,
+            temperature=temperature,
+            model_override=model_override,
+        )
+        return text
 
     async def generate_json(
         self,
@@ -131,6 +147,7 @@ class GeminiClient:
         schema: type[T],
         *,
         system_instruction: str | None = None,
+        model_override: str | None = None,
     ) -> T:
         """Generate Pydantic-validated JSON using simplified Gemini grammar + 1-shot repair."""
         client = self._require_client()
@@ -147,10 +164,14 @@ class GeminiClient:
                     response_schema=gemini_schema,
                 ),
             )
-            self._log_usage("generate_json", res)
+            self._extract_usage("generate_json", res)
             return (res.text or "").strip()
 
-        raw = await self._with_backoff("generate_json", lambda m: _call(m, prompt))
+        raw = await self._with_backoff(
+            "generate_json",
+            lambda m: _call(m, prompt),
+            model_override=model_override,
+        )
         try:
             return schema.model_validate_json(raw)
         except (ValidationError, json.JSONDecodeError) as first_err:
@@ -160,7 +181,10 @@ class GeminiClient:
                 "Return ONLY valid JSON with no markdown fences.\n\n"
                 f"<broken_json>\n{raw}\n</broken_json>\n\nValidation error:\n{first_err}"
             )
-            repaired = await self._with_backoff("generate_json_repair", lambda m: _call(m, repair_prompt))
+            repaired = await self._with_backoff(
+                "generate_json_repair",
+                lambda m: _call(m, repair_prompt),
+            )
             try:
                 return schema.model_validate_json(repaired)
             except (ValidationError, json.JSONDecodeError) as second_err:

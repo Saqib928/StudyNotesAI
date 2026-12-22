@@ -3,7 +3,7 @@
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import DDL, JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, event
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -43,6 +43,39 @@ class SourceChunk(Base):
     timestamp_start: Mapped[int | None] = mapped_column(Integer, nullable=True)
     page_num: Mapped[int | None] = mapped_column(Integer, nullable=True)
     citation_label: Mapped[str] = mapped_column(String(32), nullable=False)
+
+
+# Layer 03 Scalability: Postgres GIN tsvector index & SQLite FTS5 BM25 virtual table + sync triggers.
+PG_TSV_INDEX_SQL = (
+    "CREATE INDEX IF NOT EXISTS ix_source_chunks_tsv "
+    "ON source_chunks USING GIN (to_tsvector('english', text))"
+)
+
+SQLITE_FTS_STATEMENTS: tuple[str, ...] = (
+    (
+        "CREATE VIRTUAL TABLE IF NOT EXISTS source_chunks_fts USING fts5("
+        "text, content='source_chunks', content_rowid='rowid', tokenize='porter unicode61')"
+    ),
+    (
+        "CREATE TRIGGER IF NOT EXISTS source_chunks_ai AFTER INSERT ON source_chunks BEGIN "
+        "INSERT INTO source_chunks_fts(rowid, text) VALUES (new.rowid, new.text); END"
+    ),
+    (
+        "CREATE TRIGGER IF NOT EXISTS source_chunks_ad AFTER DELETE ON source_chunks BEGIN "
+        "INSERT INTO source_chunks_fts(source_chunks_fts, rowid, text) "
+        "VALUES ('delete', old.rowid, old.text); END"
+    ),
+    (
+        "CREATE TRIGGER IF NOT EXISTS source_chunks_au AFTER UPDATE ON source_chunks BEGIN "
+        "INSERT INTO source_chunks_fts(source_chunks_fts, rowid, text) "
+        "VALUES ('delete', old.rowid, old.text); "
+        "INSERT INTO source_chunks_fts(rowid, text) VALUES (new.rowid, new.text); END"
+    ),
+)
+
+event.listen(SourceChunk.__table__, "after_create", DDL(PG_TSV_INDEX_SQL).execute_if(dialect="postgresql"))
+for _stmt in SQLITE_FTS_STATEMENTS:
+    event.listen(SourceChunk.__table__, "after_create", DDL(_stmt).execute_if(dialect="sqlite"))
 
 
 class StudyNote(Base):

@@ -36,11 +36,17 @@ def build_notes_prompt(*, title: str, subject: str, exam_mode: str, transcript_w
     )
 
 
-def build_grounded_rag_prompt(*, question: str, context_blocks: str) -> str:
-    return (
-        f"<lecture_context>\n{context_blocks}\n</lecture_context>\n\n"
-        f"<student_question>\n{question}\n</student_question>"
-    )
+def build_grounded_rag_prompt(
+    *,
+    question: str,
+    context_blocks: str,
+    history_block: str | None = None,
+) -> str:
+    parts = [f"<lecture_context>\n{context_blocks}\n</lecture_context>"]
+    if history_block:
+        parts.append(f"<conversation_history>\n{history_block}\n</conversation_history>")
+    parts.append(f"<student_question>\n{question}\n</student_question>")
+    return "\n\n".join(parts)
 
 
 def build_flashcards_prompt(*, title: str, content: str, count: int = 8) -> str:

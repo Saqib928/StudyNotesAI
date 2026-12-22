@@ -120,3 +120,35 @@ def fuse_reciprocal_rank(
 
     ranked = sorted(merged.values(), key=lambda c: c.rrf_score, reverse=True)
     return ranked[:top_k]
+
+
+def rerank_candidates(
+    query: str,
+    candidates: list[HybridCandidate],
+    *,
+    top_k: int = 5,
+) -> list[HybridCandidate]:
+    """Cross-signal reranker combining RRF score, query-token coverage, and cosine closeness."""
+    query_tokens = set(tokenize(query))
+    if not candidates:
+        return []
+
+    def _rerank_score(item: HybridCandidate) -> float:
+        doc_tokens = set(tokenize(item.text))
+        coverage = (len(query_tokens & doc_tokens) / len(query_tokens)) if query_tokens else 0.0
+        dist_bonus = max(0.0, 1.0 - item.vector_distance) * 0.02 if item.vector_distance is not None else 0.0
+        return item.rrf_score + (coverage * 0.03) + dist_bonus
+
+    return sorted(candidates, key=_rerank_score, reverse=True)[:top_k]
+
+
+def cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
+    """Compute cosine similarity between two equal-length embedding vectors."""
+    if not vec_a or len(vec_a) != len(vec_b):
+        return 0.0
+    dot = sum(a * b for a, b in zip(vec_a, vec_b, strict=True))
+    norm_a = math.sqrt(sum(a * a for a in vec_a))
+    norm_b = math.sqrt(sum(b * b for b in vec_b))
+    if norm_a == 0.0 or norm_b == 0.0:
+        return 0.0
+    return dot / (norm_a * norm_b)

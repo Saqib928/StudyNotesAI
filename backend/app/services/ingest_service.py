@@ -97,12 +97,34 @@ def build_chunks_from_segments(
     return chunks
 
 
-def build_chunks_from_pages(pages: list[tuple[int, str]], *, max_chars_per_chunk: int = 1200) -> list[dict]:
-    """Split PDF pages into RAG chunks tagged with [Page N]."""
+def build_chunks_from_pages(
+    pages: list[tuple[int, str]],
+    *,
+    max_chars_per_chunk: int = 1200,
+    overlap_chars: int = 180,
+) -> list[dict]:
+    """Split PDF/text pages on sentence boundaries with sliding overlap tagged with [Page N]."""
     chunks: list[dict] = []
+    step_overlap = max(0, min(overlap_chars, max_chars_per_chunk // 3))
+
     for page_num, text in pages:
-        for i in range(0, len(text), max_chars_per_chunk):
-            part = text[i : i + max_chars_per_chunk].strip()
+        cleaned = text.strip()
+        if not cleaned:
+            continue
+        start = 0
+        n = len(cleaned)
+        while start < n:
+            end = min(start + max_chars_per_chunk, n)
+            if end < n:
+                # Prefer breaking at a sentence or whitespace boundary to preserve formulas/terms.
+                boundary = max(
+                    cleaned.rfind(". ", start + max_chars_per_chunk // 2, end),
+                    cleaned.rfind("\n", start + max_chars_per_chunk // 2, end),
+                    cleaned.rfind(" ", start + max_chars_per_chunk // 2, end),
+                )
+                if boundary > start:
+                    end = boundary + 1
+            part = cleaned[start:end].strip()
             if part:
                 chunks.append(
                     {
@@ -112,6 +134,10 @@ def build_chunks_from_pages(pages: list[tuple[int, str]], *, max_chars_per_chunk
                         "citation_label": f"[Page {page_num}]",
                     }
                 )
+            if end >= n:
+                break
+            next_start = max(end - step_overlap, start + 1)
+            start = next_start
     return chunks
 
 
@@ -240,7 +266,7 @@ class IngestService:
         source = await self.study_repo.get_source(db, source_id=source_id, user_key=user_key)
         if source is None:
             raise NotFoundError("Study source not found.")
-        await self.vector_store.delete_source(source_id)
+        await self.vector_store.delete_source(source_id, user_key=user_key)
         await db.delete(source)
         await db.commit()
         await self.cache.delete(CacheService.key("user", user_key))

@@ -1,11 +1,27 @@
 """Unified SQLAlchemy repository for study sources, chunks, notes, chats, and flashcards."""
 
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai.hybrid_search import HybridCandidate, score_bm25, tokenize
 from app.models.study import ChatMessage, Flashcard, SourceChunk, StudyNote, StudySource
+
+
+@dataclass(frozen=True)
+class LexicalSearchHit:
+    """Bounded top-K lexical match returned directly by Postgres tsvector or SQLite FTS5."""
+
+    chunk_id: str
+    source_id: str
+    source_title: str
+    source_type: str
+    subject: str
+    text: str
+    citation_label: str
+    bm25_score: float
 
 
 class StudyRepository:
@@ -58,6 +74,149 @@ class StudyRepository:
             stmt = stmt.where(StudySource.id == source_id)
         rows = (await db.execute(stmt.order_by(SourceChunk.chunk_index.asc()))).all()
         return [(row[0], row[1]) for row in rows]
+
+    async def list_sources_by_ids(
+        self,
+        db: AsyncSession,
+        *,
+        user_key: str,
+        source_ids: set[str],
+    ) -> dict[str, StudySource]:
+        """Fetch StudySource metadata by IDs scoped strictly to user_key."""
+        if not source_ids:
+            return {}
+        rows = (
+            await db.execute(
+                select(StudySource).where(StudySource.user_key == user_key, StudySource.id.in_(source_ids))
+            )
+        ).scalars().all()
+        return {row.id: row for row in rows}
+
+    async def search_lexical_chunks(
+        self,
+        db: AsyncSession,
+        *,
+        user_key: str,
+        query: str,
+        source_id: str | None = None,
+        exclude_source_id: str | None = None,
+        top_k: int = 5,
+    ) -> list[LexicalSearchHit]:
+        """Execute O(log N) DB-level lexical search (Postgres GIN tsvector or SQLite FTS5 BM25)."""
+        tokens = tokenize(query)
+        if not tokens:
+            return []
+
+        candidate_limit = max(top_k * 4, 20)
+        bind = db.get_bind()
+        dialect = bind.dialect.name if bind is not None else "sqlite"
+
+        rows: list[tuple[str, str, str, str, str, str, str, float]] = []
+        params: dict[str, object] = {"user_key": user_key, "limit": candidate_limit}
+        scope_clauses: list[str] = ["ss.user_key = :user_key"]
+        if source_id is not None:
+            scope_clauses.append("ss.id = :source_id")
+            params["source_id"] = source_id
+        if exclude_source_id is not None:
+            scope_clauses.append("ss.id != :exclude_source_id")
+            params["exclude_source_id"] = exclude_source_id
+        scope_sql = " AND ".join(scope_clauses)
+
+        if dialect == "postgresql":
+            params["tsq"] = " | ".join(tokens)
+            sql = text(
+                f"""
+                SELECT
+                    sc.id,
+                    sc.source_id,
+                    ss.title,
+                    ss.source_type,
+                    ss.subject,
+                    sc.text,
+                    sc.citation_label,
+                    ts_rank_cd(to_tsvector('english', sc.text), to_tsquery('english', :tsq)) AS rank_score
+                FROM source_chunks sc
+                JOIN study_sources ss ON sc.source_id = ss.id
+                WHERE {scope_sql}
+                  AND to_tsvector('english', sc.text) @@ to_tsquery('english', :tsq)
+                ORDER BY rank_score DESC
+                LIMIT :limit
+                """
+            )
+            result = await db.execute(sql, params)
+            rows = [
+                (str(r[0]), str(r[1]), str(r[2]), str(r[3]), str(r[4]), str(r[5]), str(r[6]), float(r[7] or 0.0))
+                for r in result.all()
+            ]
+        elif dialect == "sqlite":
+            params["fts_query"] = " OR ".join(f'"{tok}"' for tok in tokens)
+            sql = text(
+                f"""
+                SELECT
+                    sc.id,
+                    sc.source_id,
+                    ss.title,
+                    ss.source_type,
+                    ss.subject,
+                    sc.text,
+                    sc.citation_label,
+                    (-bm25(source_chunks_fts)) AS rank_score
+                FROM source_chunks_fts
+                JOIN source_chunks sc ON source_chunks_fts.rowid = sc.rowid
+                JOIN study_sources ss ON sc.source_id = ss.id
+                WHERE source_chunks_fts MATCH :fts_query
+                  AND {scope_sql}
+                ORDER BY bm25(source_chunks_fts) ASC
+                LIMIT :limit
+                """
+            )
+            result = await db.execute(sql, params)
+            rows = [
+                (str(r[0]), str(r[1]), str(r[2]), str(r[3]), str(r[4]), str(r[5]), str(r[6]), float(r[7] or 0.0))
+                for r in result.all()
+            ]
+        else:
+            stmt = (
+                select(SourceChunk, StudySource)
+                .join(StudySource, SourceChunk.source_id == StudySource.id)
+                .where(StudySource.user_key == user_key, SourceChunk.text.ilike(f"%{tokens[0]}%"))
+                .limit(candidate_limit)
+            )
+            if source_id:
+                stmt = stmt.where(StudySource.id == source_id)
+            if exclude_source_id:
+                stmt = stmt.where(StudySource.id != exclude_source_id)
+            fallback_pairs = (await db.execute(stmt)).all()
+            rows = [
+                (ch.id, ch.source_id, src.title, src.source_type, src.subject, ch.text, ch.citation_label, 0.0)
+                for ch, src in fallback_pairs
+            ]
+
+        if not rows:
+            return []
+
+        # Refine scoring across the tiny bounded candidate set so 1-row DBs & multi-term queries calibrate cleanly.
+        candidates = [
+            HybridCandidate(chunk_id=r[0], source_id=r[1], text=r[5], citation_label=r[6])
+            for r in rows
+        ]
+        local_scores = {c.chunk_id: c.bm25_score for c in score_bm25(query, candidates)}
+
+        hits = [
+            LexicalSearchHit(
+                chunk_id=r[0],
+                source_id=r[1],
+                source_title=r[2],
+                source_type=r[3],
+                subject=r[4],
+                text=r[5],
+                citation_label=r[6],
+                bm25_score=max(r[7], local_scores.get(r[0], 0.0)),
+            )
+            for r in rows
+        ]
+        hits.sort(key=lambda h: h.bm25_score, reverse=True)
+        return hits[:top_k]
 
     async def get_note(
         self,

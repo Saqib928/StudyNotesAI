@@ -54,6 +54,7 @@ async def ask_doubt(
     service: RagService = Depends(get_rag_service),
 ) -> ApiResponse[ChatMessageResponse]:
     """Answer student doubts grounded in lecture chunks with citation badges."""
+    trace_meta: dict[str, object] = {}
     reply, quota, cached = await service.ask_doubt(
         db,
         user_key=identity.profile.user_key,
@@ -62,7 +63,10 @@ async def ask_doubt(
         source_id=payload.source_id,
         question=payload.question,
         allow_general_ai=payload.allow_general_ai,
+        request_id=getattr(request.state, "request_id", "unknown"),
+        trace_out=trace_meta,
     )
+    request.state.rag_trace_meta = trace_meta
     return build_response(request, reply, quota=quota, cached=cached)
 
 

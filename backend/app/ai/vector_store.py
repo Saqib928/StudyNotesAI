@@ -44,7 +44,7 @@ class VectorStorePort(Protocol):
         top_k: int = 5,
     ) -> list[RetrievedChunk]: ...
 
-    async def delete_source(self, source_id: str) -> None: ...
+    async def delete_source(self, source_id: str, *, user_key: str | None = None) -> None: ...
 
 
 class ChromaVectorStore:
@@ -149,9 +149,14 @@ class ChromaVectorStore:
         """Run cosine similarity search scoped by user_key and optional source_id."""
         return await asyncio.to_thread(self._query_sync, query_embedding, user_key, source_id, top_k)
 
-    async def delete_source(self, source_id: str) -> None:
-        """Delete all vectors belonging to a lecture."""
-        await asyncio.to_thread(self._collection.delete, where={"source_id": source_id})
+    async def delete_source(self, source_id: str, *, user_key: str | None = None) -> None:
+        """Delete all vectors belonging to a lecture, optionally scoped by user_key."""
+        where_filter: dict = (
+            {"$and": [{"source_id": source_id}, {"user_key": user_key}]}
+            if user_key
+            else {"source_id": source_id}
+        )
+        await asyncio.to_thread(self._collection.delete, where=where_filter)
 
 
 # Backwards-compatible alias

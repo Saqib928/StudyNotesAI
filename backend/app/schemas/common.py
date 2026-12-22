@@ -23,6 +23,9 @@ class ResponseMeta(BaseModel):
     request_id: str
     cached: bool = False
     quota: QuotaInfo | None = None
+    cache_type: str | None = None
+    model_tier: str | None = None
+    latency_ms: float | None = None
 
 
 class ApiResponse(BaseModel, Generic[T]):

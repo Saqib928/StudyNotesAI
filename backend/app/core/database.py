@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncGenerator
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -44,11 +45,26 @@ AsyncSessionLocal = async_sessionmaker(
 
 
 async def init_db() -> None:
-    """Create database tables if they do not exist (safe for local dev & tests)."""
+    """Create database tables and idempotent full-text lexical indexes (safe for dev & existing DBs)."""
     from app.models import study, user  # noqa: F401
+    from app.models.study import PG_TSV_INDEX_SQL, SQLITE_FTS_STATEMENTS
 
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+        if conn.dialect.name == "sqlite":
+            fts_existed = (
+                await conn.execute(
+                    text("SELECT 1 FROM sqlite_master WHERE type='table' AND name='source_chunks_fts'")
+                )
+            ).first() is not None
+            await conn.run_sync(Base.metadata.create_all)
+            if not fts_existed:
+                for stmt in SQLITE_FTS_STATEMENTS:
+                    await conn.execute(text(stmt))
+                await conn.execute(text("INSERT INTO source_chunks_fts(source_chunks_fts) VALUES('rebuild')"))
+        else:
+            await conn.run_sync(Base.metadata.create_all)
+            if conn.dialect.name == "postgresql":
+                await conn.execute(text(PG_TSV_INDEX_SQL))
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:

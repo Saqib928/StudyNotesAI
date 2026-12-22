@@ -8,6 +8,8 @@ from typing import Any
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
+from app.ai.hybrid_search import cosine_similarity
+
 logger = logging.getLogger("studynote.cache")
 KEY_PREFIX = "studynote:v1"
 
@@ -60,3 +62,48 @@ class CacheService:
 
     async def release_lock(self, lock_key: str) -> None:
         await self.delete(lock_key)
+
+    async def get_semantic_match(
+        self,
+        scope_key: str,
+        query_embedding: list[float],
+        *,
+        similarity_threshold: float = 0.93,
+    ) -> dict[str, Any] | None:
+        """Layer 07 Semantic Cache: return cached payload if cosine similarity >= threshold."""
+        if not query_embedding:
+            return None
+        bucket = await self.get_json(scope_key)
+        if not bucket or not isinstance(bucket.get("entries"), list):
+            return None
+
+        best_score = 0.0
+        best_payload: dict[str, Any] | None = None
+        for entry in bucket["entries"]:
+            emb = entry.get("embedding")
+            payload = entry.get("payload")
+            if not isinstance(emb, list) or not isinstance(payload, dict):
+                continue
+            sim = cosine_similarity(query_embedding, emb)
+            if sim >= similarity_threshold and sim > best_score:
+                best_score = sim
+                best_payload = payload
+        return best_payload
+
+    async def store_semantic_entry(
+        self,
+        scope_key: str,
+        query_embedding: list[float],
+        payload: dict[str, Any],
+        *,
+        max_entries: int = 25,
+    ) -> None:
+        """Store query embedding + response payload in bounded per-source semantic cache bucket."""
+        if not query_embedding:
+            return
+        bucket = await self.get_json(scope_key) or {"entries": []}
+        entries = bucket.get("entries")
+        if not isinstance(entries, list):
+            entries = []
+        entries.append({"embedding": query_embedding, "payload": payload})
+        await self.set_json(scope_key, {"entries": entries[-max_entries:]})

@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai.observability import observability_store
 from app.api.dependencies import build_response, get_cache_service
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
@@ -47,4 +48,10 @@ async def health_check(
         crewai_enabled=settings.crewai_enabled,
     )
     return build_response(request, payload)
+
+
+@router.get("/observability", response_model=ApiResponse[dict[str, object]])
+async def observability_summary(request: Request) -> ApiResponse[dict[str, object]]:
+    """Layer 08 Observability: live cache hit rate, router split, guardrail triggers, and latency p50/p95."""
+    return build_response(request, observability_store.summary())
 

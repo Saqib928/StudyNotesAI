@@ -132,8 +132,16 @@ def build_response(
 ) -> ApiResponse[T]:
     """Wrap any endpoint result inside the standardized ApiResponse envelope."""
     request_id = getattr(request.state, "request_id", "unknown")
+    trace_meta = getattr(request.state, "rag_trace_meta", None) or {}
     return ApiResponse(
         success=True,
         data=data,
-        meta=ResponseMeta(request_id=request_id, cached=cached, quota=quota),
+        meta=ResponseMeta(
+            request_id=request_id,
+            cached=cached,
+            quota=quota,
+            cache_type=trace_meta.get("cache_type"),
+            model_tier=trace_meta.get("model_tier"),
+            latency_ms=trace_meta.get("latency_ms"),
+        ),
     )
