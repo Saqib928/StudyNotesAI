@@ -1,5 +1,5 @@
 import { apiRequest } from './client';
-import type { AuthTokenResponse, CachedUserProfile, QuotaInfo } from '../types';
+import type { AuthTokenResponse, CachedUserProfile, QuotaInfo } from '../models';
 
 export const authApi = {
   getMe: () => apiRequest<CachedUserProfile>('/auth/me'),

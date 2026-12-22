@@ -9,7 +9,7 @@ import { ROUTES } from '../config/constants';
 import { useIngestSource, useSemanticSearch, useSourcesList } from '../hooks/useSources';
 import { useWorkspaceBackup } from '../hooks/useStudyData';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
-import type { SourceType, WorkspaceBackupBundle } from '../types';
+import type { SourceType, WorkspaceBackupBundle } from '../models';
 
 export function LibraryPage() {
   const navigate = useNavigate();

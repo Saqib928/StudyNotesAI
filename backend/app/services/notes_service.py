@@ -55,16 +55,9 @@ class NotesService:
         cache_key = CacheService.key("notes", source.content_hash, exam_mode)
         cached_payload = await self.cache.get_json(cache_key)
         if cached_payload is not None:
-            note_row = StudyNote(
-                source_id=source.id,
-                user_key=user_key,
-                exam_mode=exam_mode,
-                content_hash=source.content_hash,
-                payload_json=cached_payload,
+            note_row = await self._save_note(
+                db, source=source, user_key=user_key, exam_mode=exam_mode, payload_json=cached_payload
             )
-            db.add(note_row)
-            await db.commit()
-            await db.refresh(note_row)
             quota = await self.quota_service.get_status(db, user_key)
             return self._to_response(note_row), quota, True
 
@@ -83,17 +76,9 @@ class NotesService:
             payload_dict = payload.model_dump()
             await self.cache.set_json(cache_key, payload_dict)
 
-            note_row = StudyNote(
-                source_id=source.id,
-                user_key=user_key,
-                exam_mode=exam_mode,
-                content_hash=source.content_hash,
-                payload_json=payload_dict,
+            note_row = await self._save_note(
+                db, source=source, user_key=user_key, exam_mode=exam_mode, payload_json=payload_dict
             )
-            db.add(note_row)
-            await db.commit()
-            await db.refresh(note_row)
-
             return self._to_response(note_row), quota, False
         except Exception:
             await db.rollback()
@@ -159,6 +144,27 @@ class NotesService:
             exam_mode="quick_revision" if exam_mode == "quick_revision" else "exam_detailed",
             sections=merged_sections[:30],
         )
+
+    @staticmethod
+    async def _save_note(
+        db: AsyncSession,
+        *,
+        source: StudySource,
+        user_key: str,
+        exam_mode: str,
+        payload_json: dict,
+    ) -> StudyNote:
+        note_row = StudyNote(
+            source_id=source.id,
+            user_key=user_key,
+            exam_mode=exam_mode,
+            content_hash=source.content_hash,
+            payload_json=payload_json,
+        )
+        db.add(note_row)
+        await db.commit()
+        await db.refresh(note_row)
+        return note_row
 
     @staticmethod
     def _to_response(row: StudyNote) -> StudyNoteResponse:

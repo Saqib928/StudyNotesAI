@@ -2,7 +2,7 @@
 
 import hashlib
 import time
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,11 +21,11 @@ from app.ai.prompts import (
 )
 from app.ai.router import estimate_cost_usd, route_doubt_query
 from app.ai.tutor_tools import run_tutor_tools
-from app.ai.vector_store import VectorStorePort
+from app.ai.vector_store import RetrievedChunk, VectorStorePort
 from app.core.config import Settings
 from app.core.errors import NotFoundError
 from app.models.study import ChatMessage
-from app.repositories.study_repo import StudyRepository
+from app.repositories.study_repo import LexicalSearchHit, StudyRepository
 from app.schemas.chat import ChatMessageResponse
 from app.schemas.common import QuotaInfo
 from app.schemas.source import SemanticSearchHit
@@ -34,7 +34,41 @@ from app.services.quota_service import QuotaService
 
 _GUARDRAIL_TEXT = "This isn't covered in your uploaded lecture/notes."
 _MAX_RELEVANT_DISTANCE = 0.72
+_SEARCH_MAX_DISTANCE = 0.80
 _FOLLOWUP_PREFIXES = ("it", "that", "this", "they", "those", "why", "how so", "explain again", "elaborate")
+
+TraceModelTier = Literal["small", "primary", "none"]
+
+
+def _lexical_to_candidates(hits: list[LexicalSearchHit]) -> list[HybridCandidate]:
+    return [
+        HybridCandidate(
+            chunk_id=h.chunk_id,
+            source_id=h.source_id,
+            text=h.text,
+            citation_label=h.citation_label,
+            bm25_score=h.bm25_score,
+        )
+        for h in hits
+    ]
+
+
+def _vector_to_candidates(hits: list[RetrievedChunk], *, max_distance: float | None = None) -> list[HybridCandidate]:
+    return [
+        HybridCandidate(
+            chunk_id=h.chunk_id,
+            source_id=h.source_id,
+            text=h.text,
+            citation_label=h.citation_label,
+            vector_distance=h.distance,
+        )
+        for h in hits
+        if max_distance is None or h.distance <= max_distance
+    ]
+
+
+def _elapsed_ms(started_at: float) -> float:
+    return round((time.perf_counter() - started_at) * 1000.0, 2)
 
 
 class RagService:
@@ -71,17 +105,17 @@ class RagService:
     ) -> tuple[ChatMessageResponse, QuotaInfo, bool]:
         started_total = time.perf_counter()
 
-        # Layer 05 Permissions: strictly verify source ownership for user_key.
+        # Step 1 (Layer 05 Permissions): verify source belongs to this user_key.
         source = await self.study_repo.get_source(db, source_id=source_id, user_key=user_key)
         if source is None:
             raise NotFoundError("Study source not found.")
 
         q_raw = question.strip()
 
-        # Layer 06 Input ('andar') Guardrail: block prompt injection & redact PII before cache/LLM.
+        # Step 2 (Layer 06 Input Guardrail): block prompt injection & redact PII before cache/LLM.
         in_guard = check_input_guardrail(q_raw)
         if not in_guard.allowed:
-            user_msg = ChatMessage(source_id=source_id, user_key=user_key, role="user", content=q_raw)
+            db.add(ChatMessage(source_id=source_id, user_key=user_key, role="user", content=q_raw))
             ai_msg = ChatMessage(
                 source_id=source_id,
                 user_key=user_key,
@@ -92,12 +126,12 @@ class RagService:
                 guardrail_triggered=True,
                 general_ai_mode=allow_general_ai,
             )
-            db.add_all([user_msg, ai_msg])
-            await db.commit()
-            await db.refresh(ai_msg)
             quota = await self.quota_service.get_status(db, user_key)
-            total_ms = round((time.perf_counter() - started_total) * 1000.0, 2)
-            self._emit_trace(
+            return await self._save_and_trace(
+                db,
+                ai_msg=ai_msg,
+                quota=quota,
+                cached=False,
                 trace_out=trace_out,
                 event=RagTraceEvent(
                     request_id=request_id,
@@ -108,44 +142,36 @@ class RagService:
                     routing_reason="input_guardrail",
                     input_guardrail_blocked=True,
                     guardrail_flags=in_guard.flags,
-                    total_ms=total_ms,
+                    total_ms=_elapsed_ms(started_total),
                 ),
             )
-            return self._to_response(ai_msg), quota, False
 
         q_clean = in_guard.sanitized_text
-        user_msg = ChatMessage(source_id=source_id, user_key=user_key, role="user", content=q_clean)
-        db.add(user_msg)
+        db.add(ChatMessage(source_id=source_id, user_key=user_key, role="user", content=q_clean))
 
-        # Layer 01/03 Multi-turn context: read recent turns before building retrieval/cache keys.
+        # Step 3 (Multi-turn context + exact cache key).
         prior_msgs = await self.study_repo.list_chat_history(db, source_id=source_id, user_key=user_key)
         recent_turns = prior_msgs[-4:]
         history_block = self._format_history_block(recent_turns)
-        has_history = bool(recent_turns)
+        is_followup = bool(recent_turns) and self._is_followup_query(q_clean)
 
-        # Include last user turn in exact cache key only when query looks like a short follow-up.
         cache_scope = q_clean.lower()
-        if has_history and self._is_followup_query(q_clean):
+        if is_followup:
             last_user = next((m.content for m in reversed(recent_turns) if m.role == "user"), "")
             cache_scope = f"{last_user.lower()}->{cache_scope}"
 
         q_hash = hashlib.sha256(f"{source.content_hash}:{cache_scope}:{allow_general_ai}".encode()).hexdigest()
         exact_cache_key = CacheService.key("rag", q_hash)
 
-        # Layer 07 Exact Cache (0 quota cost).
+        # Step 4 (Layer 07 Exact Cache - 0 quota cost).
         cached = await self.cache.get_json(exact_cache_key)
         if cached is not None:
-            ai_msg = self._build_cached_assistant_msg(
-                source_id=source_id,
-                user_key=user_key,
-                cached=cached,
-            )
-            db.add(ai_msg)
-            await db.commit()
-            await db.refresh(ai_msg)
             quota = await self.quota_service.get_status(db, user_key)
-            total_ms = round((time.perf_counter() - started_total) * 1000.0, 2)
-            self._emit_trace(
+            return await self._save_and_trace(
+                db,
+                ai_msg=self._build_cached_assistant_msg(source_id=source_id, user_key=user_key, cached=cached),
+                quota=quota,
+                cached=True,
                 trace_out=trace_out,
                 event=RagTraceEvent(
                     request_id=request_id,
@@ -155,10 +181,9 @@ class RagService:
                     model_name="redis_exact_cache",
                     routing_reason="exact_cache_hit",
                     guardrail_flags=in_guard.flags,
-                    total_ms=total_ms,
+                    total_ms=_elapsed_ms(started_total),
                 ),
             )
-            return self._to_response(ai_msg), quota, True
 
         quota = await self.quota_service.consume_ai_quota(
             db, user_key=user_key, is_guest=is_guest, client_ip=client_ip
@@ -166,37 +191,33 @@ class RagService:
 
         semantic_bucket_key = CacheService.key("rag_sem", source.content_hash, str(allow_general_ai).lower())
         retrieval_query = self._contextualize_query(q_clean, recent_turns)
+        guardrail_flags = list(in_guard.flags)
         retrieval_ms = 0.0
         llm_ms = 0.0
         prompt_tokens = 0
         output_tokens = 0
-        model_tier: str = "none"
+        model_tier: TraceModelTier = "none"
         model_name = "none"
         routing_reason = "uninitialized"
         cache_hit: CacheHitType = "miss"
         tools_called: list[str] = []
-        guardrail_flags = list(in_guard.flags)
         hallucinated_removed = 0
 
         try:
             t_ret = time.perf_counter()
             query_vec = (await self.gemini.embed_texts([retrieval_query]))[0]
 
-            # Layer 07 Semantic Cache: bypass generative LLM when cosine similarity >= 0.93.
-            if not (has_history and self._is_followup_query(q_clean)):
+            # Step 5 (Layer 07 Semantic Cache: reuse answer when cosine similarity >= 0.93).
+            if not is_followup:
                 sem_cached = await self.cache.get_semantic_match(semantic_bucket_key, query_vec)
                 if sem_cached is not None:
-                    retrieval_ms = round((time.perf_counter() - t_ret) * 1000.0, 2)
-                    ai_msg = self._build_cached_assistant_msg(
-                        source_id=source_id,
-                        user_key=user_key,
-                        cached=sem_cached,
-                    )
-                    db.add(ai_msg)
-                    await db.commit()
-                    await db.refresh(ai_msg)
-                    total_ms = round((time.perf_counter() - started_total) * 1000.0, 2)
-                    self._emit_trace(
+                    return await self._save_and_trace(
+                        db,
+                        ai_msg=self._build_cached_assistant_msg(
+                            source_id=source_id, user_key=user_key, cached=sem_cached
+                        ),
+                        quota=quota,
+                        cached=True,
                         trace_out=trace_out,
                         event=RagTraceEvent(
                             request_id=request_id,
@@ -206,56 +227,19 @@ class RagService:
                             model_name="redis_semantic_cache",
                             routing_reason="semantic_cache_hit",
                             guardrail_flags=guardrail_flags,
-                            retrieval_ms=retrieval_ms,
-                            total_ms=total_ms,
+                            retrieval_ms=_elapsed_ms(t_ret),
+                            total_ms=_elapsed_ms(started_total),
                         ),
                     )
-                    return self._to_response(ai_msg), quota, True
 
-            # Layer 03 Hybrid RAG (Dense Vector + DB-level FTS5/GIN Lexical + RRF + Reranker).
-            vector_hits = await self.vector_store.query_chunks(
-                query_embedding=query_vec,
-                user_key=user_key,
-                source_id=source_id,
-                top_k=5,
-            )
-            lexical_hits = await self.study_repo.search_lexical_chunks(
+            # Step 6 (Layer 03 Hybrid RAG + Layer 04 Agentic Tools).
+            reranked_hits, relevant_hits = await self._retrieve_source_chunks(
                 db,
                 user_key=user_key,
-                query=retrieval_query,
                 source_id=source_id,
-                top_k=5,
+                retrieval_query=retrieval_query,
+                query_vec=query_vec,
             )
-            bm25_ranked = [
-                HybridCandidate(
-                    chunk_id=h.chunk_id,
-                    source_id=h.source_id,
-                    text=h.text,
-                    citation_label=h.citation_label,
-                    bm25_score=h.bm25_score,
-                )
-                for h in lexical_hits
-            ]
-            vector_candidates = [
-                HybridCandidate(
-                    chunk_id=h.chunk_id,
-                    source_id=h.source_id,
-                    text=h.text,
-                    citation_label=h.citation_label,
-                    vector_distance=h.distance,
-                )
-                for h in vector_hits
-            ]
-
-            fused_hits = fuse_reciprocal_rank(vector_ranked=vector_candidates, bm25_ranked=bm25_ranked, top_k=6)
-            reranked_hits = rerank_candidates(retrieval_query, fused_hits, top_k=5)
-            relevant_hits = [
-                h
-                for h in reranked_hits
-                if (h.vector_distance is not None and h.vector_distance <= _MAX_RELEVANT_DISTANCE) or h.bm25_score > 0.75
-            ]
-
-            # Layer 04 Agentic Tools (strictly tenant-scoped by user_key).
             tool_results = await run_tutor_tools(
                 db,
                 study_repo=self.study_repo,
@@ -264,7 +248,7 @@ class RagService:
                 question=q_clean,
             )
             tools_called = [t.tool_name for t in tool_results]
-            retrieval_ms = round((time.perf_counter() - t_ret) * 1000.0, 2)
+            retrieval_ms = _elapsed_ms(t_ret)
 
             if not relevant_hits and not tool_results and not allow_general_ai:
                 answer = _GUARDRAIL_TEXT
@@ -275,18 +259,17 @@ class RagService:
                 model_name = "retrieval_threshold_guard"
                 routing_reason = "out_of_domain_refusal"
             else:
+                # Step 7 (Layer 07 Model Router + LLM Generation + Layer 06 Output Guardrail).
                 selected = relevant_hits or reranked_hits[:3]
                 context_parts = [f"{h.citation_label} {h.text}" for h in selected]
                 context_parts.extend(t.context_block for t in tool_results)
-                context_str = "\n\n".join(context_parts)
 
-                # Layer 07 Model Router: choose 'small' (low-cost) vs 'primary' model.
                 decision = route_doubt_query(
                     q_clean,
                     settings=self.settings,
                     context_chunk_count=len(selected),
                     allow_general_ai=allow_general_ai,
-                    has_history=has_history,
+                    has_history=bool(recent_turns),
                     tools_used=bool(tool_results),
                 )
                 model_tier = decision.tier
@@ -295,7 +278,7 @@ class RagService:
 
                 prompt = build_grounded_rag_prompt(
                     question=q_clean,
-                    context_blocks=context_str or "No matching lecture chunks.",
+                    context_blocks="\n\n".join(context_parts) or "No matching lecture chunks.",
                     history_block=history_block,
                 )
                 sys_instruction = (
@@ -308,12 +291,11 @@ class RagService:
                     system_instruction=sys_instruction,
                     model_override=decision.model_name,
                 )
-                llm_ms = round((time.perf_counter() - t_llm) * 1000.0, 2)
+                llm_ms = _elapsed_ms(t_llm)
 
-                # Layer 06 Output ('bahar') Guardrail: citation verification + leak/PII filtering.
                 allowed_cites = {h.citation_label for h in selected if h.citation_label}
-                for t in tool_results:
-                    allowed_cites.update(t.citations)
+                for tool_res in tool_results:
+                    allowed_cites.update(tool_res.citations)
 
                 out_guard = check_output_guardrail(
                     raw_answer,
@@ -342,9 +324,16 @@ class RagService:
             "general_ai_mode": allow_general_ai,
         }
         await self.cache.set_json(exact_cache_key, payload_to_cache)
-        if not (has_history and self._is_followup_query(q_clean)):
+        if not is_followup:
             await self.cache.store_semantic_entry(semantic_bucket_key, query_vec, payload_to_cache)
 
+        est_cost = (
+            estimate_cost_usd(tier=model_tier, prompt_tokens=prompt_tokens, output_tokens=output_tokens)
+            if model_tier in ("small", "primary")
+            else 0.0
+        )
+
+        # Step 8 (Layer 08 Observability + Persist reply).
         ai_msg = ChatMessage(
             source_id=source_id,
             user_key=user_key,
@@ -355,29 +344,17 @@ class RagService:
             guardrail_triggered=guardrail_triggered,
             general_ai_mode=allow_general_ai,
         )
-        db.add(ai_msg)
-        await db.commit()
-        await db.refresh(ai_msg)
-
-        total_ms = round((time.perf_counter() - started_total) * 1000.0, 2)
-        est_cost = (
-            estimate_cost_usd(
-                tier="small" if model_tier == "small" else "primary",
-                prompt_tokens=prompt_tokens,
-                output_tokens=output_tokens,
-            )
-            if model_tier in ("small", "primary")
-            else 0.0
-        )
-
-        # Layer 08 Observability: emit structured trace event.
-        self._emit_trace(
+        return await self._save_and_trace(
+            db,
+            ai_msg=ai_msg,
+            quota=quota,
+            cached=False,
             trace_out=trace_out,
             event=RagTraceEvent(
                 request_id=request_id,
                 operation="ask_doubt",
                 cache_hit=cache_hit,
-                model_tier=model_tier,  # type: ignore[arg-type]
+                model_tier=model_tier,
                 model_name=model_name,
                 routing_reason=routing_reason,
                 tools_called=tools_called,
@@ -386,13 +363,163 @@ class RagService:
                 hallucinated_citations_removed=hallucinated_removed,
                 retrieval_ms=retrieval_ms,
                 llm_ms=llm_ms,
-                total_ms=total_ms,
+                total_ms=_elapsed_ms(started_total),
                 prompt_tokens=prompt_tokens,
                 output_tokens=output_tokens,
                 estimated_cost_usd=est_cost,
             ),
         )
-        return self._to_response(ai_msg), quota, False
+
+    async def semantic_search(
+        self,
+        db: AsyncSession,
+        *,
+        user_key: str,
+        query: str,
+        source_id: str | None = None,
+        top_k: int = 8,
+    ) -> list[SemanticSearchHit]:
+        """Hybrid semantic + DB-backed lexical search across all user lectures (0 quota cost)."""
+        q_clean = query.strip()
+        if len(q_clean) < 2:
+            return []
+
+        lexical_hits = await self.study_repo.search_lexical_chunks(
+            db,
+            user_key=user_key,
+            query=q_clean,
+            source_id=source_id,
+            top_k=top_k,
+        )
+        bm25_ranked = _lexical_to_candidates(lexical_hits)
+        source_meta: dict[str, tuple[str, str, str]] = {
+            h.source_id: (h.source_title, h.source_type, h.subject) for h in lexical_hits
+        }
+
+        vector_candidates = await self._search_vector_candidates(
+            user_key=user_key, query=q_clean, source_id=source_id, top_k=top_k
+        )
+        mode: Literal["hybrid", "lexical"] = "hybrid" if vector_candidates else "lexical"
+
+        fused = (
+            rerank_candidates(
+                q_clean,
+                fuse_reciprocal_rank(vector_ranked=vector_candidates, bm25_ranked=bm25_ranked, top_k=top_k),
+                top_k=top_k,
+            )
+            if mode == "hybrid"
+            else bm25_ranked[:top_k]
+        )
+        if not fused:
+            return []
+
+        missing_ids = {item.source_id for item in fused if item.source_id not in source_meta}
+        if missing_ids:
+            extra_sources = await self.study_repo.list_sources_by_ids(db, user_key=user_key, source_ids=missing_ids)
+            for sid, src in extra_sources.items():
+                source_meta[sid] = (src.title, src.source_type, src.subject)
+
+        results: list[SemanticSearchHit] = []
+        for item in fused:
+            meta = source_meta.get(item.source_id)
+            if meta is None:
+                continue
+            title, src_type, subject = meta
+            snippet = item.text[:220].strip() + ("..." if len(item.text) > 220 else "")
+            score = round(item.rrf_score if mode == "hybrid" else item.bm25_score, 4)
+            results.append(
+                SemanticSearchHit(
+                    source_id=item.source_id,
+                    source_title=title,
+                    source_type=src_type,
+                    subject=subject,
+                    citation_label=item.citation_label,
+                    snippet=snippet,
+                    score=score,
+                    search_mode=mode,
+                )
+            )
+        return results
+
+    async def get_history(self, db: AsyncSession, *, user_key: str, source_id: str) -> list[ChatMessageResponse]:
+        rows = await self.study_repo.list_chat_history(db, source_id=source_id, user_key=user_key)
+        return [self._to_response(row) for row in rows]
+
+    async def _retrieve_source_chunks(
+        self,
+        db: AsyncSession,
+        *,
+        user_key: str,
+        source_id: str,
+        retrieval_query: str,
+        query_vec: list[float],
+    ) -> tuple[list[HybridCandidate], list[HybridCandidate]]:
+        vector_hits = await self.vector_store.query_chunks(
+            query_embedding=query_vec, user_key=user_key, source_id=source_id, top_k=5
+        )
+        lexical_hits = await self.study_repo.search_lexical_chunks(
+            db, user_key=user_key, query=retrieval_query, source_id=source_id, top_k=5
+        )
+        fused = fuse_reciprocal_rank(
+            vector_ranked=_vector_to_candidates(vector_hits),
+            bm25_ranked=_lexical_to_candidates(lexical_hits),
+            top_k=6,
+        )
+        reranked = rerank_candidates(retrieval_query, fused, top_k=5)
+        relevant = [
+            h
+            for h in reranked
+            if (h.vector_distance is not None and h.vector_distance <= _MAX_RELEVANT_DISTANCE) or h.bm25_score > 0.75
+        ]
+        return reranked, relevant
+
+    async def _search_vector_candidates(
+        self,
+        *,
+        user_key: str,
+        query: str,
+        source_id: str | None,
+        top_k: int,
+    ) -> list[HybridCandidate]:
+        """Embed query (with Redis cache) and fetch vector matches; fall back cleanly to lexical on failure."""
+        if not self.gemini.is_configured():
+            return []
+        try:
+            q_hash = hashlib.sha256(f"{user_key}:{source_id or 'all'}:{query.lower()}".encode()).hexdigest()
+            cache_key = CacheService.key("vec_query", q_hash)
+            cached_vec = await self.cache.get_json(cache_key)
+            if cached_vec and isinstance(cached_vec.get("embedding"), list):
+                query_vec = cached_vec["embedding"]
+            else:
+                query_vec = (await self.gemini.embed_texts([query]))[0]
+                await self.cache.set_json(cache_key, {"embedding": query_vec}, ttl_seconds=3600)
+
+            hits = await self.vector_store.query_chunks(
+                query_embedding=query_vec, user_key=user_key, source_id=source_id, top_k=top_k
+            )
+            return _vector_to_candidates(hits, max_distance=_SEARCH_MAX_DISTANCE)
+        except Exception:
+            return []
+
+    async def _save_and_trace(
+        self,
+        db: AsyncSession,
+        *,
+        ai_msg: ChatMessage,
+        quota: QuotaInfo,
+        cached: bool,
+        trace_out: dict[str, Any] | None,
+        event: RagTraceEvent,
+    ) -> tuple[ChatMessageResponse, QuotaInfo, bool]:
+        db.add(ai_msg)
+        await db.commit()
+        await db.refresh(ai_msg)
+        observability_store.record(event)
+        if trace_out is not None:
+            trace_out["cache_type"] = event.cache_hit
+            trace_out["model_tier"] = event.model_tier
+            trace_out["latency_ms"] = event.total_ms
+        return self._to_response(ai_msg), quota, cached
 
     async def _call_llm(
         self,
@@ -453,130 +580,6 @@ class RagService:
             guardrail_triggered=cached["guardrail_triggered"],
             general_ai_mode=cached["general_ai_mode"],
         )
-
-    @staticmethod
-    def _emit_trace(*, trace_out: dict[str, Any] | None, event: RagTraceEvent) -> None:
-        observability_store.record(event)
-        if trace_out is not None:
-            trace_out["cache_type"] = event.cache_hit
-            trace_out["model_tier"] = event.model_tier
-            trace_out["latency_ms"] = event.total_ms
-
-    async def semantic_search(
-        self,
-        db: AsyncSession,
-        *,
-        user_key: str,
-        query: str,
-        source_id: str | None = None,
-        top_k: int = 8,
-    ) -> list[SemanticSearchHit]:
-        """Hybrid semantic + DB-backed lexical search across all user lectures (0 quota cost)."""
-        q_clean = query.strip()
-        if len(q_clean) < 2:
-            return []
-
-        lexical_hits = await self.study_repo.search_lexical_chunks(
-            db,
-            user_key=user_key,
-            query=q_clean,
-            source_id=source_id,
-            top_k=top_k,
-        )
-        bm25_ranked = [
-            HybridCandidate(
-                chunk_id=h.chunk_id,
-                source_id=h.source_id,
-                text=h.text,
-                citation_label=h.citation_label,
-                bm25_score=h.bm25_score,
-            )
-            for h in lexical_hits
-        ]
-        source_meta: dict[str, tuple[str, str, str]] = {
-            h.source_id: (h.source_title, h.source_type, h.subject) for h in lexical_hits
-        }
-
-        vector_candidates: list[HybridCandidate] = []
-        mode: str = "lexical"
-        if self.gemini.is_configured():
-            try:
-                q_hash = hashlib.sha256(f"{user_key}:{source_id or 'all'}:{q_clean.lower()}".encode()).hexdigest()
-                cache_key = CacheService.key("vec_query", q_hash)
-                cached_vec = await self.cache.get_json(cache_key)
-                if cached_vec and isinstance(cached_vec.get("embedding"), list):
-                    query_vec = cached_vec["embedding"]
-                else:
-                    query_vec = (await self.gemini.embed_texts([q_clean]))[0]
-                    await self.cache.set_json(cache_key, {"embedding": query_vec}, ttl_seconds=3600)
-
-                hits = await self.vector_store.query_chunks(
-                    query_embedding=query_vec,
-                    user_key=user_key,
-                    source_id=source_id,
-                    top_k=top_k,
-                )
-                vector_candidates = [
-                    HybridCandidate(
-                        chunk_id=h.chunk_id,
-                        source_id=h.source_id,
-                        text=h.text,
-                        citation_label=h.citation_label,
-                        vector_distance=h.distance,
-                    )
-                    for h in hits
-                    if h.distance <= 0.80
-                ]
-                if vector_candidates:
-                    mode = "hybrid"
-            except Exception:
-                mode = "lexical"
-
-        fused = (
-            rerank_candidates(
-                q_clean,
-                fuse_reciprocal_rank(vector_ranked=vector_candidates, bm25_ranked=bm25_ranked, top_k=top_k),
-                top_k=top_k,
-            )
-            if mode == "hybrid"
-            else bm25_ranked[:top_k]
-        )
-        if not fused:
-            return []
-
-        missing_source_ids = {item.source_id for item in fused if item.source_id not in source_meta}
-        if missing_source_ids:
-            extra_sources = await self.study_repo.list_sources_by_ids(
-                db, user_key=user_key, source_ids=missing_source_ids
-            )
-            for sid, src in extra_sources.items():
-                source_meta[sid] = (src.title, src.source_type, src.subject)
-
-        results: list[SemanticSearchHit] = []
-        for item in fused:
-            meta = source_meta.get(item.source_id)
-            if meta is None:
-                continue
-            title, src_type, subject = meta
-            snippet = item.text[:220].strip() + ("..." if len(item.text) > 220 else "")
-            score = round(item.rrf_score if mode == "hybrid" else item.bm25_score, 4)
-            results.append(
-                SemanticSearchHit(
-                    source_id=item.source_id,
-                    source_title=title,
-                    source_type=src_type,
-                    subject=subject,
-                    citation_label=item.citation_label,
-                    snippet=snippet,
-                    score=score,
-                    search_mode="hybrid" if mode == "hybrid" else "lexical",
-                )
-            )
-        return results
-
-    async def get_history(self, db: AsyncSession, *, user_key: str, source_id: str) -> list[ChatMessageResponse]:
-        rows = await self.study_repo.list_chat_history(db, source_id=source_id, user_key=user_key)
-        return [self._to_response(row) for row in rows]
 
     @staticmethod
     def _to_response(row: ChatMessage) -> ChatMessageResponse:

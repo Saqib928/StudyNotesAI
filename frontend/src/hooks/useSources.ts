@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ApiError } from '../api/client';
-import { sourcesApi } from '../api/sources';
+import { ApiError } from '../services/client';
+import { sourcesApi } from '../services/sourcesService';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 
 export function useSourcesList() {
@@ -28,6 +28,13 @@ export function useIngestSource() {
   const setYoutubeFallbackHint = useWorkspaceStore((s) => s.setYoutubeFallbackHint);
   const pushToast = useWorkspaceStore((s) => s.pushToast);
 
+  const handleSuccess = (sourceId: string, message: string) => {
+    setYoutubeFallbackHint(null);
+    setActiveSourceId(sourceId);
+    queryClient.invalidateQueries({ queryKey: ['sources'] });
+    pushToast('success', message);
+  };
+
   const handleFailure = (err: unknown) => {
     if (err instanceof ApiError) {
       if (err.code === 'YOUTUBE_TRANSCRIPT_UNAVAILABLE' || err.code === 'PDF_NO_EXTRACTABLE_TEXT') {
@@ -43,36 +50,25 @@ export function useIngestSource() {
   const ingestYoutube = useMutation({
     mutationFn: ({ url, title, subject }: { url: string; title?: string; subject?: string }) =>
       sourcesApi.ingestYoutube(url, title, subject),
-    onSuccess: (res) => {
-      setYoutubeFallbackHint(null);
-      setActiveSourceId(res.data.id);
-      queryClient.invalidateQueries({ queryKey: ['sources'] });
-      pushToast('success', res.data.deduplicated ? 'Loaded existing lecture (0 quota used).' : 'Lecture ingested & indexed!');
-    },
+    onSuccess: (res) =>
+      handleSuccess(
+        res.data.id,
+        res.data.deduplicated ? 'Loaded existing lecture (0 quota used).' : 'Lecture ingested & indexed!',
+      ),
     onError: handleFailure,
   });
 
   const ingestText = useMutation({
     mutationFn: ({ text, title, subject }: { text: string; title?: string; subject?: string }) =>
       sourcesApi.ingestText(text, title, subject),
-    onSuccess: (res) => {
-      setYoutubeFallbackHint(null);
-      setActiveSourceId(res.data.id);
-      queryClient.invalidateQueries({ queryKey: ['sources'] });
-      pushToast('success', 'Notes indexed and ready!');
-    },
+    onSuccess: (res) => handleSuccess(res.data.id, 'Notes indexed and ready!'),
     onError: handleFailure,
   });
 
   const ingestPdf = useMutation({
     mutationFn: ({ file, title, subject }: { file: File; title?: string; subject?: string }) =>
       sourcesApi.ingestPdf(file, title, subject),
-    onSuccess: (res) => {
-      setYoutubeFallbackHint(null);
-      setActiveSourceId(res.data.id);
-      queryClient.invalidateQueries({ queryKey: ['sources'] });
-      pushToast('success', 'PDF extracted and indexed!');
-    },
+    onSuccess: (res) => handleSuccess(res.data.id, 'PDF extracted and indexed!'),
     onError: handleFailure,
   });
 

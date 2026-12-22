@@ -1,8 +1,8 @@
 import { env } from '../config/env';
+import type { ApiErrorDetail, ApiResponse } from '../models';
 import { useAuthStore } from '../store/useAuthStore';
 import { useQuotaStore } from '../store/useQuotaStore';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
-import type { ApiErrorDetail, ApiResponse } from '../types';
 
 export class ApiError extends Error {
   public readonly status: number;
@@ -26,11 +26,11 @@ interface RequestOptions extends Omit<RequestInit, 'body'> {
   notifyOnCacheHit?: boolean;
 }
 
-export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<ApiResponse<T>> {
+/** Attach guest/JWT identity headers shared by JSON and raw file downloads. */
+export function buildAuthHeaders(extraHeaders?: HeadersInit, isFormData = false): Headers {
   const { guestId, accessToken } = useAuthStore.getState();
-  const headers = new Headers(options.headers);
-
-  if (!options.isFormData) {
+  const headers = new Headers(extraHeaders);
+  if (!isFormData) {
     headers.set('Content-Type', 'application/json');
   }
   if (guestId) {
@@ -39,11 +39,40 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   if (accessToken) {
     headers.set('Authorization', `Bearer ${accessToken}`);
   }
+  return headers;
+}
 
-  let body: BodyInit | undefined;
-  if (options.body !== undefined) {
-    body = options.isFormData ? (options.body as FormData) : JSON.stringify(options.body);
+function handleErrorResponse(status: number, json: { error?: ApiErrorDetail } | null, statusText: string): never {
+  if (status === 401) {
+    useAuthStore.getState().logout();
   }
+  const errDetail: ApiErrorDetail = json?.error || {
+    code: `HTTP_${status}`,
+    message: statusText || 'Request failed.',
+    details: {},
+    request_id: 'unknown',
+  };
+  if (status === 429 && errDetail.code === 'DAILY_QUOTA_EXCEEDED') {
+    const limit = Number(errDetail.details?.limit || env.defaultDailyLimit);
+    useQuotaStore.getState().setQuota({
+      used: limit,
+      limit,
+      remaining: 0,
+      reset_at_utc: String(errDetail.details?.reset_at_utc || ''),
+      percentage_remaining: 0,
+    });
+  }
+  throw new ApiError(status, errDetail);
+}
+
+export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<ApiResponse<T>> {
+  const headers = buildAuthHeaders(options.headers, options.isFormData);
+  const body: BodyInit | undefined =
+    options.body === undefined
+      ? undefined
+      : options.isFormData
+        ? (options.body as FormData)
+        : JSON.stringify(options.body);
 
   let res: Response;
   try {
@@ -63,28 +92,8 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   }
 
   const json = await res.json().catch(() => null);
-
   if (!res.ok || !json || json.success === false) {
-    if (res.status === 401) {
-      useAuthStore.getState().logout();
-    }
-    const errDetail: ApiErrorDetail = json?.error || {
-      code: `HTTP_${res.status}`,
-      message: res.statusText || 'Request failed.',
-      details: {},
-      request_id: 'unknown',
-    };
-    if (res.status === 429 && errDetail.code === 'DAILY_QUOTA_EXCEEDED') {
-      const limit = Number(errDetail.details?.limit || env.defaultDailyLimit);
-      useQuotaStore.getState().setQuota({
-        used: limit,
-        limit,
-        remaining: 0,
-        reset_at_utc: String(errDetail.details?.reset_at_utc || ''),
-        percentage_remaining: 0,
-      });
-    }
-    throw new ApiError(res.status, errDetail);
+    handleErrorResponse(res.status, json, res.statusText);
   }
 
   const envelope = json as ApiResponse<T>;

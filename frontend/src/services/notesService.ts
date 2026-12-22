@@ -1,7 +1,6 @@
-import { apiRequest } from './client';
 import { env } from '../config/env';
-import { useAuthStore } from '../store/useAuthStore';
-import type { ExamMode, StudyNoteResponse } from '../types';
+import type { ExamMode, StudyNoteResponse } from '../models';
+import { apiRequest, buildAuthHeaders } from './client';
 
 export const notesApi = {
   generate: (sourceId: string, examMode: ExamMode) =>
@@ -15,12 +14,11 @@ export const notesApi = {
       examMode ? `/notes/${sourceId}?exam_mode=${encodeURIComponent(examMode)}` : `/notes/${sourceId}`,
     ),
   downloadMarkdown: async (sourceId: string, examMode?: ExamMode) => {
-    const { guestId, accessToken } = useAuthStore.getState();
-    const headers: Record<string, string> = {};
-    if (guestId) headers['X-User-Key'] = guestId;
-    if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
     const qs = examMode ? `?exam_mode=${encodeURIComponent(examMode)}` : '';
-    const res = await fetch(`${env.apiBaseUrl}/notes/${sourceId}/export${qs}`, { headers, credentials: 'include' });
+    const res = await fetch(`${env.apiBaseUrl}/notes/${sourceId}/export${qs}`, {
+      headers: buildAuthHeaders(undefined, true),
+      credentials: 'include',
+    });
     if (!res.ok) throw new Error('Could not export Markdown notes.');
     return res.text();
   },

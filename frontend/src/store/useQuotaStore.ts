@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { QUOTA_CHANNEL, STORAGE_KEYS } from '../config/constants';
 import { env } from '../config/env';
-import type { QuotaInfo } from '../types';
+import type { QuotaInfo } from '../models';
 
 const defaultQuota: QuotaInfo = {
   used: 0,

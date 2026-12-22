@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { STORAGE_KEYS } from '../config/constants';
-import type { CachedUserProfile } from '../types';
+import type { CachedUserProfile } from '../models';
 
 type ThemeMode = 'light' | 'dark';
 

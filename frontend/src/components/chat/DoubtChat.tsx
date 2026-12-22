@@ -3,7 +3,7 @@ import { AlertTriangle, Loader2, Send, ShieldCheck, Sparkles, Zap } from 'lucide
 import { useDoubtChat } from '../../hooks/useStudyData';
 import { useQuotaStore } from '../../store/useQuotaStore';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
-import type { SourceSummary } from '../../types';
+import type { SourceSummary } from '../../models';
 import { Button } from '../common/Button';
 import { buildYoutubeTimestampUrl } from '../notes/highlightText';
 

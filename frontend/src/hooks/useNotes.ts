@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ApiError } from '../api/client';
-import { notesApi } from '../api/notes';
+import { ApiError } from '../services/client';
+import { notesApi } from '../services/notesService';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
-import type { ExamMode } from '../types';
+import type { ExamMode } from '../models';
 
 export function useStudyNotes(sourceId: string | null, examMode: ExamMode) {
   return useQuery({

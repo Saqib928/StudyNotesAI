@@ -24,6 +24,58 @@ class LexicalSearchHit:
     bm25_score: float
 
 
+_RawLexicalRow = tuple[str, str, str, str, str, str, str, float]
+
+
+def _unpack_lexical_rows(raw_rows: list) -> list[_RawLexicalRow]:
+    return [
+        (str(r[0]), str(r[1]), str(r[2]), str(r[3]), str(r[4]), str(r[5]), str(r[6]), float(r[7] or 0.0))
+        for r in raw_rows
+    ]
+
+
+def _build_scope_filters(
+    *,
+    user_key: str,
+    candidate_limit: int,
+    source_id: str | None,
+    exclude_source_id: str | None,
+) -> tuple[str, dict[str, object]]:
+    params: dict[str, object] = {"user_key": user_key, "limit": candidate_limit}
+    clauses: list[str] = ["ss.user_key = :user_key"]
+    if source_id is not None:
+        clauses.append("ss.id = :source_id")
+        params["source_id"] = source_id
+    if exclude_source_id is not None:
+        clauses.append("ss.id != :exclude_source_id")
+        params["exclude_source_id"] = exclude_source_id
+    return " AND ".join(clauses), params
+
+
+def _rank_lexical_rows(query: str, rows: list[_RawLexicalRow], top_k: int) -> list[LexicalSearchHit]:
+    """Calibrate DB lexical hits with local BM25 so single-row DBs & multi-term queries rank cleanly."""
+    candidates = [
+        HybridCandidate(chunk_id=r[0], source_id=r[1], text=r[5], citation_label=r[6])
+        for r in rows
+    ]
+    local_scores = {c.chunk_id: c.bm25_score for c in score_bm25(query, candidates)}
+    hits = [
+        LexicalSearchHit(
+            chunk_id=r[0],
+            source_id=r[1],
+            source_title=r[2],
+            source_type=r[3],
+            subject=r[4],
+            text=r[5],
+            citation_label=r[6],
+            bm25_score=max(r[7], local_scores.get(r[0], 0.0)),
+        )
+        for r in rows
+    ]
+    hits.sort(key=lambda h: h.bm25_score, reverse=True)
+    return hits[:top_k]
+
+
 class StudyRepository:
     """Centralizes SQL queries for study domain entities, eliminating raw SQL from services."""
 
@@ -111,112 +163,107 @@ class StudyRepository:
         bind = db.get_bind()
         dialect = bind.dialect.name if bind is not None else "sqlite"
 
-        rows: list[tuple[str, str, str, str, str, str, str, float]] = []
-        params: dict[str, object] = {"user_key": user_key, "limit": candidate_limit}
-        scope_clauses: list[str] = ["ss.user_key = :user_key"]
-        if source_id is not None:
-            scope_clauses.append("ss.id = :source_id")
-            params["source_id"] = source_id
-        if exclude_source_id is not None:
-            scope_clauses.append("ss.id != :exclude_source_id")
-            params["exclude_source_id"] = exclude_source_id
-        scope_sql = " AND ".join(scope_clauses)
-
         if dialect == "postgresql":
-            params["tsq"] = " | ".join(tokens)
-            sql = text(
-                f"""
-                SELECT
-                    sc.id,
-                    sc.source_id,
-                    ss.title,
-                    ss.source_type,
-                    ss.subject,
-                    sc.text,
-                    sc.citation_label,
-                    ts_rank_cd(to_tsvector('english', sc.text), to_tsquery('english', :tsq)) AS rank_score
-                FROM source_chunks sc
-                JOIN study_sources ss ON sc.source_id = ss.id
-                WHERE {scope_sql}
-                  AND to_tsvector('english', sc.text) @@ to_tsquery('english', :tsq)
-                ORDER BY rank_score DESC
-                LIMIT :limit
-                """
+            rows = await self._search_postgres_fts(
+                db, tokens, user_key=user_key, source_id=source_id, exclude_source_id=exclude_source_id, limit=candidate_limit
             )
-            result = await db.execute(sql, params)
-            rows = [
-                (str(r[0]), str(r[1]), str(r[2]), str(r[3]), str(r[4]), str(r[5]), str(r[6]), float(r[7] or 0.0))
-                for r in result.all()
-            ]
         elif dialect == "sqlite":
-            params["fts_query"] = " OR ".join(f'"{tok}"' for tok in tokens)
-            sql = text(
-                f"""
-                SELECT
-                    sc.id,
-                    sc.source_id,
-                    ss.title,
-                    ss.source_type,
-                    ss.subject,
-                    sc.text,
-                    sc.citation_label,
-                    (-bm25(source_chunks_fts)) AS rank_score
-                FROM source_chunks_fts
-                JOIN source_chunks sc ON source_chunks_fts.rowid = sc.rowid
-                JOIN study_sources ss ON sc.source_id = ss.id
-                WHERE source_chunks_fts MATCH :fts_query
-                  AND {scope_sql}
-                ORDER BY bm25(source_chunks_fts) ASC
-                LIMIT :limit
-                """
+            rows = await self._search_sqlite_fts(
+                db, tokens, user_key=user_key, source_id=source_id, exclude_source_id=exclude_source_id, limit=candidate_limit
             )
-            result = await db.execute(sql, params)
-            rows = [
-                (str(r[0]), str(r[1]), str(r[2]), str(r[3]), str(r[4]), str(r[5]), str(r[6]), float(r[7] or 0.0))
-                for r in result.all()
-            ]
         else:
-            stmt = (
-                select(SourceChunk, StudySource)
-                .join(StudySource, SourceChunk.source_id == StudySource.id)
-                .where(StudySource.user_key == user_key, SourceChunk.text.ilike(f"%{tokens[0]}%"))
-                .limit(candidate_limit)
+            rows = await self._search_ilike_fallback(
+                db, tokens[0], user_key=user_key, source_id=source_id, exclude_source_id=exclude_source_id, limit=candidate_limit
             )
-            if source_id:
-                stmt = stmt.where(StudySource.id == source_id)
-            if exclude_source_id:
-                stmt = stmt.where(StudySource.id != exclude_source_id)
-            fallback_pairs = (await db.execute(stmt)).all()
-            rows = [
-                (ch.id, ch.source_id, src.title, src.source_type, src.subject, ch.text, ch.citation_label, 0.0)
-                for ch, src in fallback_pairs
-            ]
 
-        if not rows:
-            return []
+        return _rank_lexical_rows(query, rows, top_k) if rows else []
 
-        # Refine scoring across the tiny bounded candidate set so 1-row DBs & multi-term queries calibrate cleanly.
-        candidates = [
-            HybridCandidate(chunk_id=r[0], source_id=r[1], text=r[5], citation_label=r[6])
-            for r in rows
+    async def _search_postgres_fts(
+        self,
+        db: AsyncSession,
+        tokens: list[str],
+        *,
+        user_key: str,
+        source_id: str | None,
+        exclude_source_id: str | None,
+        limit: int,
+    ) -> list[_RawLexicalRow]:
+        scope_sql, params = _build_scope_filters(
+            user_key=user_key, candidate_limit=limit, source_id=source_id, exclude_source_id=exclude_source_id
+        )
+        params["tsq"] = " | ".join(tokens)
+        sql = text(
+            f"""
+            SELECT
+                sc.id, sc.source_id, ss.title, ss.source_type, ss.subject, sc.text, sc.citation_label,
+                ts_rank_cd(to_tsvector('english', sc.text), to_tsquery('english', :tsq)) AS rank_score
+            FROM source_chunks sc
+            JOIN study_sources ss ON sc.source_id = ss.id
+            WHERE {scope_sql}
+              AND to_tsvector('english', sc.text) @@ to_tsquery('english', :tsq)
+            ORDER BY rank_score DESC
+            LIMIT :limit
+            """
+        )
+        result = await db.execute(sql, params)
+        return _unpack_lexical_rows(list(result.all()))
+
+    async def _search_sqlite_fts(
+        self,
+        db: AsyncSession,
+        tokens: list[str],
+        *,
+        user_key: str,
+        source_id: str | None,
+        exclude_source_id: str | None,
+        limit: int,
+    ) -> list[_RawLexicalRow]:
+        scope_sql, params = _build_scope_filters(
+            user_key=user_key, candidate_limit=limit, source_id=source_id, exclude_source_id=exclude_source_id
+        )
+        params["fts_query"] = " OR ".join(f'"{tok}"' for tok in tokens)
+        sql = text(
+            f"""
+            SELECT
+                sc.id, sc.source_id, ss.title, ss.source_type, ss.subject, sc.text, sc.citation_label,
+                (-bm25(source_chunks_fts)) AS rank_score
+            FROM source_chunks_fts
+            JOIN source_chunks sc ON source_chunks_fts.rowid = sc.rowid
+            JOIN study_sources ss ON sc.source_id = ss.id
+            WHERE source_chunks_fts MATCH :fts_query
+              AND {scope_sql}
+            ORDER BY bm25(source_chunks_fts) ASC
+            LIMIT :limit
+            """
+        )
+        result = await db.execute(sql, params)
+        return _unpack_lexical_rows(list(result.all()))
+
+    async def _search_ilike_fallback(
+        self,
+        db: AsyncSession,
+        first_token: str,
+        *,
+        user_key: str,
+        source_id: str | None,
+        exclude_source_id: str | None,
+        limit: int,
+    ) -> list[_RawLexicalRow]:
+        stmt = (
+            select(SourceChunk, StudySource)
+            .join(StudySource, SourceChunk.source_id == StudySource.id)
+            .where(StudySource.user_key == user_key, SourceChunk.text.ilike(f"%{first_token}%"))
+            .limit(limit)
+        )
+        if source_id:
+            stmt = stmt.where(StudySource.id == source_id)
+        if exclude_source_id:
+            stmt = stmt.where(StudySource.id != exclude_source_id)
+        pairs = (await db.execute(stmt)).all()
+        return [
+            (ch.id, ch.source_id, src.title, src.source_type, src.subject, ch.text, ch.citation_label, 0.0)
+            for ch, src in pairs
         ]
-        local_scores = {c.chunk_id: c.bm25_score for c in score_bm25(query, candidates)}
-
-        hits = [
-            LexicalSearchHit(
-                chunk_id=r[0],
-                source_id=r[1],
-                source_title=r[2],
-                source_type=r[3],
-                subject=r[4],
-                text=r[5],
-                citation_label=r[6],
-                bm25_score=max(r[7], local_scores.get(r[0], 0.0)),
-            )
-            for r in rows
-        ]
-        hits.sort(key=lambda h: h.bm25_score, reverse=True)
-        return hits[:top_k]
 
     async def get_note(
         self,

@@ -58,6 +58,15 @@ def extract_pdf_pages(file_bytes: bytes) -> tuple[str, list[tuple[int, str]], in
     return combined, pages, len(reader.pages)
 
 
+def _make_segment_chunk(texts: list[str], start_sec: int) -> dict:
+    return {
+        "text": " ".join(texts),
+        "timestamp_start": start_sec,
+        "page_num": None,
+        "citation_label": format_timestamp(start_sec),
+    }
+
+
 def build_chunks_from_segments(
     segments: list[TranscriptSegment],
     *,
@@ -71,14 +80,7 @@ def build_chunks_from_segments(
 
     for seg in segments:
         if buf and buf_len + len(seg.text) > max_chars_per_chunk:
-            chunks.append(
-                {
-                    "text": " ".join(buf),
-                    "timestamp_start": start_sec,
-                    "page_num": None,
-                    "citation_label": format_timestamp(start_sec),
-                }
-            )
+            chunks.append(_make_segment_chunk(buf, start_sec))
             buf = []
             buf_len = 0
             start_sec = seg.start_seconds
@@ -86,14 +88,7 @@ def build_chunks_from_segments(
         buf_len += len(seg.text) + 1
 
     if buf:
-        chunks.append(
-            {
-                "text": " ".join(buf),
-                "timestamp_start": start_sec,
-                "page_num": None,
-                "citation_label": format_timestamp(start_sec),
-            }
-        )
+        chunks.append(_make_segment_chunk(buf, start_sec))
     return chunks
 
 
@@ -271,6 +266,22 @@ class IngestService:
         await db.commit()
         await self.cache.delete(CacheService.key("user", user_key))
 
+    @staticmethod
+    def _to_source_detail(source: StudySource, *, chunk_count: int, deduplicated: bool) -> SourceDetail:
+        return SourceDetail(
+            id=source.id,
+            source_type=source.source_type,
+            title=source.title,
+            subject=source.subject,
+            source_ref=source.source_ref,
+            duration_or_pages=source.duration_or_pages,
+            was_truncated=source.was_truncated,
+            chunk_count=chunk_count,
+            created_at=source.created_at,
+            content_hash=source.content_hash,
+            deduplicated=deduplicated,
+        )
+
     async def _persist_source(
         self,
         db: AsyncSession,
@@ -290,27 +301,12 @@ class IngestService:
         bounded_text = raw_text[: self.settings.max_transcript_chars]
         content_hash = compute_content_hash(bounded_text)
 
+        # Return existing record immediately if identical normalized content was already indexed.
         existing = await self.study_repo.find_source_by_hash(db, user_key=user_key, content_hash=content_hash)
         if existing is not None:
             cnt = await self.study_repo.count_source_chunks(db, existing.id)
             quota = await self.quota_service.get_status(db, user_key)
-            return (
-                SourceDetail(
-                    id=existing.id,
-                    source_type=existing.source_type,
-                    title=existing.title,
-                    subject=existing.subject,
-                    source_ref=existing.source_ref,
-                    duration_or_pages=existing.duration_or_pages,
-                    was_truncated=existing.was_truncated,
-                    chunk_count=cnt,
-                    created_at=existing.created_at,
-                    content_hash=existing.content_hash,
-                    deduplicated=True,
-                ),
-                quota,
-                True,
-            )
+            return self._to_source_detail(existing, chunk_count=cnt, deduplicated=True), quota, True
 
         quota = await self.quota_service.consume_ai_quota(
             db, user_key=user_key, is_guest=is_guest, client_ip=client_ip
@@ -362,21 +358,4 @@ class IngestService:
             raise
 
         await self.cache.delete(CacheService.key("user", user_key))
-
-        return (
-            SourceDetail(
-                id=source.id,
-                source_type=source.source_type,
-                title=source.title,
-                subject=source.subject,
-                source_ref=source.source_ref,
-                duration_or_pages=source.duration_or_pages,
-                was_truncated=source.was_truncated,
-                chunk_count=len(chunk_rows),
-                created_at=source.created_at,
-                content_hash=source.content_hash,
-                deduplicated=False,
-            ),
-            quota,
-            False,
-        )
+        return self._to_source_detail(source, chunk_count=len(chunk_rows), deduplicated=False), quota, False

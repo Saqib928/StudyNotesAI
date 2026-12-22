@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { authApi, quotaApi } from '../api/auth';
-import { ApiError } from '../api/client';
+import { authApi, quotaApi } from '../services/authService';
+import { ApiError } from '../services/client';
 import { useAuthStore } from '../store/useAuthStore';
 import { useQuotaStore } from '../store/useQuotaStore';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';

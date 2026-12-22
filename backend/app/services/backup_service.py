@@ -1,6 +1,8 @@
 """1-click portable JSON workspace export/import with chunk and vector reconstruction."""
 
+import logging
 from datetime import UTC, datetime
+from typing import Literal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,6 +18,20 @@ from app.schemas.backup import (
 )
 from app.schemas.note import StudyNotesPayload
 from app.services.ingest_service import build_chunks_from_pages
+
+logger = logging.getLogger("studynote.backup")
+
+
+def _normalize_source_type(value: str) -> Literal["youtube", "pdf", "text"]:
+    if value == "youtube":
+        return "youtube"
+    if value == "pdf":
+        return "pdf"
+    return "text"
+
+
+def _normalize_exam_mode(value: str) -> Literal["quick_revision", "exam_detailed"]:
+    return "quick_revision" if value == "quick_revision" else "exam_detailed"
 
 
 class BackupService:
@@ -39,7 +55,7 @@ class BackupService:
             sources=[
                 BackupSourceItem(
                     id=s.id,
-                    source_type="youtube" if s.source_type == "youtube" else ("pdf" if s.source_type == "pdf" else "text"),
+                    source_type=_normalize_source_type(s.source_type),
                     title=s.title,
                     subject=s.subject,
                     source_ref=s.source_ref,
@@ -52,7 +68,7 @@ class BackupService:
             notes=[
                 BackupNoteItem(
                     source_id=n.source_id,
-                    exam_mode="quick_revision" if n.exam_mode == "quick_revision" else "exam_detailed",
+                    exam_mode=_normalize_exam_mode(n.exam_mode),
                     content_hash=n.content_hash,
                     payload_json=StudyNotesPayload(**n.payload_json),
                 )
@@ -125,8 +141,8 @@ class BackupService:
                         embeddings=embeddings,
                         citations=[c.citation_label for c in chunk_rows],
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("backup_vector_reindex_failed source_id=%s error=%s", new_row.id, exc)
 
         for note in bundle.notes:
             mapped_source = id_map.get(note.source_id)

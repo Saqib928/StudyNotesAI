@@ -1,5 +1,5 @@
 import { apiRequest } from './client';
-import type { ChatMessage, Flashcard, ReviewRating, WorkspaceBackupBundle } from '../types';
+import type { ChatMessage, Flashcard, ReviewRating, WorkspaceBackupBundle } from '../models';
 
 export const chatApi = {
   ask: (sourceId: string, question: string, allowGeneralAi: boolean) =>

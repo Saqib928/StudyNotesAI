@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ApiError } from '../api/client';
-import { backupApi, chatApi, flashcardsApi } from '../api/study';
+import { ApiError } from '../services/client';
+import { backupApi, chatApi, flashcardsApi } from '../services/studyService';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
-import type { ReviewRating, WorkspaceBackupBundle } from '../types';
+import type { ReviewRating, WorkspaceBackupBundle } from '../models';
 
 export function useDoubtChat(sourceId: string | null) {
   const queryClient = useQueryClient();

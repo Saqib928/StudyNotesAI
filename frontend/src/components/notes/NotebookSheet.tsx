@@ -2,7 +2,7 @@ import { Download, FileDown, Lightbulb, Loader2, Sparkles } from 'lucide-react';
 import { useNotesActions, useStudyNotes } from '../../hooks/useNotes';
 import { useQuotaStore } from '../../store/useQuotaStore';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
-import type { ExamMode, SourceSummary } from '../../types';
+import type { ExamMode, SourceSummary } from '../../models';
 import { Button } from '../common/Button';
 import { EmptyState } from '../common/EmptyState';
 import { buildYoutubeTimestampUrl, renderHighlightedText } from './highlightText';

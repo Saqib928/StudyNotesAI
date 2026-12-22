@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { ExamMode } from '../types';
+import type { ExamMode } from '../models';
 
 export type WorkspaceTab = 'notes' | 'chat' | 'flashcards';
 export type IngestMode = 'youtube' | 'pdf' | 'text';

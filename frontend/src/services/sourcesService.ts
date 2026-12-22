@@ -1,5 +1,5 @@
 import { apiRequest } from './client';
-import type { SemanticSearchHit, SourceDetail, SourceSummary } from '../types';
+import type { SemanticSearchHit, SourceDetail, SourceSummary } from '../models';
 
 export const sourcesApi = {
   list: () => apiRequest<SourceSummary[]>('/sources'),

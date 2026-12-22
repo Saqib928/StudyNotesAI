@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Eye, EyeOff, Layers, Loader2, Sparkles } from 'lucide-react';
 import { useFlashcards } from '../../hooks/useStudyData';
 import { useQuotaStore } from '../../store/useQuotaStore';
-import type { Flashcard, ReviewRating } from '../../types';
+import type { Flashcard, ReviewRating } from '../../models';
 import { Button } from '../common/Button';
 import { EmptyState } from '../common/EmptyState';
 
