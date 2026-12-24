@@ -28,45 +28,61 @@ export function AuthModal() {
   };
 
   return (
-    <div className="no-print fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/45 backdrop-blur-sm">
-      <div className="w-full max-w-md bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-xl p-6 shadow-2xl flex flex-col gap-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Lock className="w-5 h-5 text-primary" />
-            <h2 className="font-headline text-headline-md">
-              {mode === 'register' ? 'Save Your Study Account' : 'Sign In to StudyNote AI'}
+    <div className="no-print fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/45 backdrop-blur-[2px]">
+      <div className="animate-fade-in w-full max-w-md bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-6 shadow-elevated flex flex-col gap-4">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center gap-2 text-primary">
+              <Lock className="w-4 h-4" />
+              <span className="font-label text-label-sm uppercase tracking-wider">Study Account</span>
+            </div>
+            <h2 className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">
+              {mode === 'register' ? 'Keep your notes across devices' : 'Welcome back'}
             </h2>
           </div>
-          <button type="button" aria-label="Close modal" onClick={() => setOpen(false)} className="p-1 rounded-full hover:bg-light-surface-container dark:hover:bg-dark-surface-container">
+          <button
+            type="button"
+            aria-label="Close modal"
+            onClick={() => setOpen(false)}
+            className="p-1.5 rounded-DEFAULT text-light-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-colors"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+        <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant leading-relaxed">
           {mode === 'register'
-            ? 'Keep your lectures, handwritten notes, and SM-2 flashcard progress linked to a username.'
-            : 'Sign in to access saved lectures and merge any current guest study items.'}
+            ? 'Save your lectures, generated study sheets, and spaced-repetition progress to a personal login.'
+            : 'Sign in to resume your saved lectures and merge any current guest work.'}
         </p>
 
-        <div className="grid grid-cols-2 gap-1 p-1 rounded-full bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant">
+        <div className="grid grid-cols-2 gap-0.5 p-0.5 rounded-DEFAULT bg-light-surface-container dark:bg-dark-surface-container">
           <button
             type="button"
             onClick={() => setMode('register')}
-            className={`py-1.5 rounded-full font-label text-label-md transition-colors ${mode === 'register' ? 'bg-primary text-on-primary shadow-sm' : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'}`}
+            className={`py-1.5 rounded-sm font-label text-label-md transition-all ${
+              mode === 'register'
+                ? 'bg-light-surface-container-low dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface shadow-subtle'
+                : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'
+            }`}
           >
             Create Account
           </button>
           <button
             type="button"
             onClick={() => setMode('login')}
-            className={`py-1.5 rounded-full font-label text-label-md transition-colors ${mode === 'login' ? 'bg-primary text-on-primary shadow-sm' : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'}`}
+            className={`py-1.5 rounded-sm font-label text-label-md transition-all ${
+              mode === 'login'
+                ? 'bg-light-surface-container-low dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface shadow-subtle'
+                : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'
+            }`}
           >
             Sign In
           </button>
         </div>
 
         <form onSubmit={handleSubmit} className="flex flex-col gap-3">
-          <label className="flex flex-col gap-1">
+          <label className="flex flex-col gap-1.5">
             <span className="font-label text-label-md">Username</span>
             <input
               type="text"
@@ -75,24 +91,24 @@ export function AuthModal() {
               maxLength={32}
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              placeholder="e.g. saqib_ai"
-              className="px-3.5 py-2 rounded-DEFAULT bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant font-body text-body-md focus:border-primary focus:outline-none"
+              placeholder="e.g. aarav_cs"
+              className="px-3 py-2 rounded-DEFAULT bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant font-body text-body-md focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/15"
             />
           </label>
-          <label className="flex flex-col gap-1">
-            <span className="font-label text-label-md">Password (min 6 chars)</span>
+          <label className="flex flex-col gap-1.5">
+            <span className="font-label text-label-md">Password</span>
             <input
               type="password"
               required
               minLength={6}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••"
-              className="px-3.5 py-2 rounded-DEFAULT bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant font-body text-body-md focus:border-primary focus:outline-none"
+              placeholder="At least 6 characters"
+              className="px-3 py-2 rounded-DEFAULT bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant font-body text-body-md focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/15"
             />
           </label>
-          <Button type="submit" disabled={isBusy} className="w-full mt-1">
-            {isBusy ? 'Saving...' : mode === 'register' ? 'Save Account & Link Guest Data' : 'Sign In'}
+          <Button type="submit" disabled={isBusy} className="w-full mt-1 py-2.5">
+            {isBusy ? 'Saving...' : mode === 'register' ? 'Create Account & Save Work' : 'Sign In'}
           </Button>
         </form>
       </div>

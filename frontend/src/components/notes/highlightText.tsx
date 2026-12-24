@@ -24,7 +24,7 @@ export function renderHighlightedText(text: string, phrases: string[]): ReactNod
     return (
       <mark
         key={idx}
-        className="bg-highlighter text-on-highlighter px-1.5 py-0.5 rounded-sm -skew-x-2 inline-block"
+        className="bg-highlighter text-on-highlighter px-1 py-0.5 rounded-[3px] box-decoration-clone"
       >
         {part}
       </mark>

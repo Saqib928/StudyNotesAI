@@ -3,10 +3,10 @@ import type { ExamMode, StudyNoteResponse } from '../models';
 import { apiRequest, buildAuthHeaders } from './client';
 
 export const notesApi = {
-  generate: (sourceId: string, examMode: ExamMode) =>
+  generate: (sourceId: string, examMode: ExamMode, forceRegenerate = false) =>
     apiRequest<StudyNoteResponse>('/notes/generate', {
       method: 'POST',
-      body: { source_id: sourceId, exam_mode: examMode },
+      body: { source_id: sourceId, exam_mode: examMode, force_regenerate: forceRegenerate },
       notifyOnCacheHit: true,
     }),
   get: (sourceId: string, examMode?: ExamMode) =>

@@ -74,12 +74,33 @@ export interface SemanticSearchHit {
   search_mode: 'hybrid' | 'lexical';
 }
 
+export type SectionStyle = 'concept' | 'steps' | 'comparison' | 'formula' | 'recap';
+
+export interface ComparisonRow {
+  aspect: string;
+  left: string;
+  right: string;
+}
+
+export interface NoteComparison {
+  left_label: string;
+  right_label: string;
+  rows: ComparisonRow[];
+}
+
 export interface NoteSection {
   topic_heading: string;
+  section_style?: SectionStyle;
+  cue_question?: string;
   time_ref: string;
   key_points: string[];
   highlighted_phrases: string[];
   definition_or_formula: string | null;
+  flow_steps?: string[];
+  comparison?: NoteComparison | null;
+  worked_example?: string | null;
+  memory_hook?: string | null;
+  common_mistake?: string | null;
   exam_tip: string;
 }
 
@@ -87,7 +108,10 @@ export interface StudyNotesPayload {
   subject: string;
   lecture_title: string;
   exam_mode: ExamMode;
+  big_picture?: string;
+  key_symbols?: string[];
   sections: NoteSection[];
+  self_test_questions?: string[];
 }
 
 export interface StudyNoteResponse {

@@ -58,6 +58,7 @@ async def generate_notes(
         client_ip=identity.client_ip,
         source_id=payload.source_id,
         exam_mode=payload.exam_mode,
+        force_regenerate=payload.force_regenerate,
     )
     return build_response(request, note, quota=quota, cached=cached)
 

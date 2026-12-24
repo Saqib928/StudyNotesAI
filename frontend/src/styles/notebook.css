@@ -1,13 +1,23 @@
-/* Warm A4 Physical Ruled Notebook Paper & Print Styles */
+/* Archival A4 Ruled Notebook Paper & Print Styles */
 .ruled-paper {
   background-image: repeating-linear-gradient(
     to bottom,
     transparent 0px,
     transparent 31px,
-    rgba(148, 163, 184, 0.35) 31px,
-    rgba(148, 163, 184, 0.35) 32px
+    rgba(138, 130, 119, 0.18) 31px,
+    rgba(138, 130, 119, 0.18) 32px
   );
   background-position: 0 24px;
+}
+
+.dark .ruled-paper {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 31px,
+    rgba(158, 151, 141, 0.14) 31px,
+    rgba(158, 151, 141, 0.14) 32px
+  );
 }
 
 @media print {
@@ -18,7 +28,7 @@
 
   body {
     background: #ffffff !important;
-    color: #0b1c30 !important;
+    color: #1a1816 !important;
   }
 
   .no-print {
@@ -30,7 +40,7 @@
     border: none !important;
     max-width: 100% !important;
     min-height: auto !important;
-    background-color: #faf5e8 !important;
+    background-color: #fcf9f2 !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }

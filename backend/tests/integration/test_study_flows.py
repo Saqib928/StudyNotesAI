@@ -17,7 +17,7 @@ from app.core.config import Settings, get_settings
 from app.core.database import get_db
 from app.main import create_app
 from app.repositories.quota_repo import QuotaRepository
-from app.schemas.note import NoteSection, StudyNotesPayload
+from app.schemas.note import ComparisonRow, NoteComparison, NoteSection, StudyNotesPayload
 from app.services.cache_service import CacheService
 from app.services.flashcard_service import FlashcardService, _GeneratedCard, _GeneratedDeck
 from app.services.ingest_service import IngestService
@@ -36,22 +36,45 @@ class _MockGemini:
     async def generate_text(self, prompt: str, *, system_instruction: str | None = None, temperature: float = 0.2) -> str:
         return "Raft prevents split-brain using majority quorums [08:15]."
 
-    async def generate_json(self, prompt: str, schema, *, system_instruction: str | None = None):
+    async def generate_json(
+        self,
+        prompt: str,
+        schema,
+        *,
+        system_instruction: str | None = None,
+        temperature: float = 0.2,
+    ):
         if schema is StudyNotesPayload:
             return StudyNotesPayload(
                 subject="Distributed Systems",
                 lecture_title="Raft Consensus",
                 exam_mode="quick_revision",
+                big_picture="Raft keeps replicas agreeing on one log by picking a single leader per term.",
+                key_symbols=["N = total nodes", "T = term"],
                 sections=[
                     NoteSection(
-                        topic_heading="Leader Election",
+                        topic_heading="How Raft picks a leader",
+                        section_style="steps",
+                        cue_question="Why random timeouts?",
                         time_ref="[08:15]",
-                        key_points=["Majority quorums ensure one leader per term."],
-                        highlighted_phrases=["Majority quorums"],
-                        definition_or_formula="N/2 + 1",
-                        exam_tip="Mention randomized timeouts (150ms-300ms).",
+                        key_points=[
+                            "Furthermore, majority quorums ensure one leader per term.",
+                            "First follower to time out bumps T+1 and calls RequestVote.",
+                        ],
+                        highlighted_phrases=["majority quorums"],
+                        definition_or_formula="Quorum = floor(N/2) + 1",
+                        flow_steps=["Heartbeat stops", "Random timer fires", "Term T+1", "Hits majority -> Leader"],
+                        comparison=NoteComparison(
+                            left_label="Follower",
+                            right_label="Candidate",
+                            rows=[ComparisonRow(aspect="Votes", left="Only grants", right="Requests votes")],
+                        ),
+                        worked_example="5 nodes -> need 3 votes; a 3|2 split only elects on the 3-node side.",
+                        common_mistake="Quorum is strict majority (3 of 4), not half.",
+                        exam_tip="",
                     )
                 ],
+                self_test_questions=["Why does Raft randomize election timeouts?"],
             )
         return _GeneratedDeck(
             cards=[
@@ -90,7 +113,7 @@ class _MockVectorStore:
             )
         ]
 
-    async def delete_source(self, source_id: str) -> None:
+    async def delete_source(self, source_id: str, *, user_key: str | None = None) -> None:
         return None
 
 
@@ -163,13 +186,31 @@ async def test_full_study_pipeline_and_guardrail(
         assert len(search_res.json()["data"]) >= 1
         assert search_res.json()["data"][0]["source_id"] == source_id
 
-        # 3. Generate notes + fetch by exam_mode
+        # 3. Generate notes + fetch by exam_mode + verify humanizer + force_regenerate
         notes_res = await client.post(
             "/api/v1/notes/generate",
             json={"source_id": source_id, "exam_mode": "quick_revision"},
         )
         assert notes_res.status_code == 200
         assert notes_res.json()["meta"]["quota"]["remaining"] == 38
+        first_note_payload = notes_res.json()["data"]["notes"]
+        assert first_note_payload["sections"][0]["key_points"][0].startswith("Majority quorums")
+        assert "→" in first_note_payload["sections"][0]["worked_example"]
+        assert first_note_payload["self_test_questions"]
+
+        regen_res = await client.post(
+            "/api/v1/notes/generate",
+            json={"source_id": source_id, "exam_mode": "quick_revision", "force_regenerate": True},
+        )
+        assert regen_res.status_code == 200
+        assert regen_res.json()["meta"]["cached"] is False
+        assert regen_res.json()["meta"]["quota"]["remaining"] == 37
+
+        export_res = await client.get(f"/api/v1/notes/{source_id}/export", params={"exam_mode": "quick_revision"})
+        assert export_res.status_code == 200
+        assert "## Test Yourself (Closed Book)" in export_res.text
+        assert "*Cue: Why random timeouts?*" in export_res.text
+        assert "| Aspect | Follower | Candidate |" in export_res.text
 
         get_notes_res = await client.get(f"/api/v1/notes/{source_id}", params={"exam_mode": "quick_revision"})
         assert get_notes_res.status_code == 200

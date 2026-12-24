@@ -39,7 +39,7 @@ class GeminiClient:
         self._client = genai.Client(api_key=settings.gemini_api_key) if settings.gemini_api_key else None
 
     def is_configured(self) -> bool:
-        return bool(self._client is not None and "your_gemini_api_key" not in self.settings.gemini_api_key)
+        return self._client is not None and "your_gemini_api_key" not in self.settings.gemini_api_key
 
     def _require_client(self) -> genai.Client:
         if not self.is_configured() or self._client is None:
@@ -148,6 +148,7 @@ class GeminiClient:
         *,
         system_instruction: str | None = None,
         model_override: str | None = None,
+        temperature: float = 0.2,
     ) -> T:
         """Generate Pydantic-validated JSON using simplified Gemini grammar + 1-shot repair."""
         client = self._require_client()
@@ -158,7 +159,7 @@ class GeminiClient:
                 model=active_model,
                 contents=active_prompt,
                 config=types.GenerateContentConfig(
-                    temperature=0.2,
+                    temperature=temperature,
                     system_instruction=system_instruction,
                     response_mime_type="application/json",
                     response_schema=gemini_schema,

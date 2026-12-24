@@ -9,19 +9,19 @@ interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 
 const VARIANT_CLASSES: Record<Variant, string> = {
   primary:
-    'bg-primary text-on-primary shadow-md hover:bg-primary-hover hover:-translate-y-0.5 hover:shadow-lg disabled:opacity-50 disabled:pointer-events-none',
+    'bg-light-on-surface text-light-surface-container-low dark:bg-dark-on-surface dark:text-dark-surface hover:opacity-90 shadow-subtle disabled:opacity-40 disabled:pointer-events-none',
   secondary:
-    'bg-light-surface-container-low/85 dark:bg-dark-surface-container-low/85 backdrop-blur-md text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant shadow-sm hover:bg-light-surface-container dark:hover:bg-dark-surface-container disabled:opacity-50',
+    'bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container shadow-subtle disabled:opacity-40 disabled:pointer-events-none',
   ghost:
-    'text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface',
+    'text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface disabled:opacity-40',
   danger:
-    'bg-error-container text-on-error-container border border-error/40 hover:bg-error hover:text-on-error',
+    'bg-error-container text-on-error-container border border-error/25 hover:bg-error hover:text-on-error disabled:opacity-40',
 };
 
 export function Button({ variant = 'primary', className = '', children, ...rest }: ButtonProps) {
   return (
     <button
-      className={`inline-flex items-center justify-center gap-2 px-4 py-2 rounded-full font-label text-label-lg transition-[transform,box-shadow,background-color,color] duration-state-change ease-state-change ${VARIANT_CLASSES[variant]} ${className}`}
+      className={`inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-DEFAULT font-label text-label-lg whitespace-nowrap transition-[opacity,background-color,color,border-color,transform] duration-state-change ease-state-change active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${VARIANT_CLASSES[variant]} ${className}`}
       {...rest}
     >
       {children}

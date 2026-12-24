@@ -8,7 +8,7 @@ function formatCountdown(resetIso: string): string {
   const totalMins = Math.floor(diffMs / 60_000);
   const hours = Math.floor(totalMins / 60);
   const mins = totalMins % 60;
-  return `Resets in ${hours}h ${mins}m`;
+  return `${hours}h ${mins}m left`;
 }
 
 export function QuotaProgressBar() {
@@ -26,12 +26,12 @@ export function QuotaProgressBar() {
     pct > 40 ? 'bg-quota-healthy' : pct >= 15 ? 'bg-quota-warning' : 'bg-quota-critical';
 
   return (
-    <div className="flex items-center gap-2.5">
-      <span className="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface tabular-nums whitespace-nowrap">
-        {quota.remaining} / {quota.limit} left today
-      </span>
+    <div
+      className="flex items-center gap-2.5 px-2.5 py-1 rounded-DEFAULT bg-light-surface-container/70 dark:bg-dark-surface-container/70 border border-light-outline-variant/80 dark:border-dark-outline-variant"
+      title={`Daily AI allowance • ${countdown}`}
+    >
       <div
-        className="w-20 h-2 rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high overflow-hidden"
+        className="w-14 h-1.5 rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high overflow-hidden"
         role="progressbar"
         aria-valuenow={quota.remaining}
         aria-valuemin={0}
@@ -43,7 +43,11 @@ export function QuotaProgressBar() {
           style={{ width: `${pct}%` }}
         />
       </div>
-      <span className="hidden xl:inline font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap">
+      <span className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums whitespace-nowrap">
+        <strong className="font-medium text-light-on-surface dark:text-dark-on-surface">{quota.remaining}</strong>
+        /{quota.limit}
+      </span>
+      <span className="hidden xl:inline font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap border-l border-light-outline-variant dark:border-dark-outline-variant pl-2">
         {countdown}
       </span>
     </div>

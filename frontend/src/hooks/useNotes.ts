@@ -18,10 +18,16 @@ export function useNotesActions(sourceId: string | null, examMode: ExamMode) {
   const pushToast = useWorkspaceStore((s) => s.pushToast);
 
   const generateNotes = useMutation({
-    mutationFn: (targetMode: ExamMode) => notesApi.generate(sourceId!, targetMode),
-    onSuccess: (res, targetMode) => {
+    mutationFn: ({ targetMode, forceRegenerate = false }: { targetMode: ExamMode; forceRegenerate?: boolean }) =>
+      notesApi.generate(sourceId!, targetMode, forceRegenerate),
+    onSuccess: (res, { targetMode, forceRegenerate }) => {
       queryClient.setQueryData(['notes', sourceId, targetMode], res.data);
-      pushToast('success', res.meta.cached ? 'Notes loaded from cache.' : 'Handwritten notes generated!');
+      const message = forceRegenerate
+        ? 'Notes rewritten in fresh student style!'
+        : res.meta.cached
+          ? 'Notes loaded from cache.'
+          : 'Handwritten notes generated!';
+      pushToast('success', message);
     },
     onError: (err) => pushToast('error', err instanceof ApiError ? err.message : 'Note generation failed.'),
   });
