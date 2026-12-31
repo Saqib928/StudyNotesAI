@@ -1,6 +1,8 @@
 """Health check endpoint verifying DB, Redis, and Gemini configuration readiness."""
 
-from fastapi import APIRouter, Depends, Request
+import hmac
+
+from fastapi import APIRouter, Depends, Header, Request
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -8,6 +10,7 @@ from app.ai.observability import observability_store
 from app.api.dependencies import build_response, get_cache_service
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
+from app.core.errors import NotFoundError, UnauthorizedError
 from app.schemas.common import ApiResponse, HealthStatus
 from app.services.cache_service import CacheService
 
@@ -51,7 +54,17 @@ async def health_check(
 
 
 @router.get("/observability", response_model=ApiResponse[dict[str, object]])
-async def observability_summary(request: Request) -> ApiResponse[dict[str, object]]:
-    """Layer 08 Observability: live cache hit rate, router split, guardrail triggers, and latency p50/p95."""
+async def observability_summary(
+    request: Request,
+    x_admin_key: str | None = Header(default=None, alias="X-Admin-Key"),
+    settings: Settings = Depends(get_settings),
+) -> ApiResponse[dict[str, object]]:
+    """Layer 08 Observability: open in dev/test; requires X-Admin-Key (or hidden 404) in production."""
+    if settings.is_production:
+        expected = settings.observability_admin_key.strip()
+        if not expected:
+            raise NotFoundError("Observability endpoint is disabled in production.")
+        if not x_admin_key or not hmac.compare_digest(x_admin_key, expected):
+            raise UnauthorizedError("Invalid or missing X-Admin-Key header.")
     return build_response(request, observability_store.summary())
 

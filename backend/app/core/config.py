@@ -54,12 +54,23 @@ class Settings(BaseSettings):
     jwt_expire_minutes: int = Field(default=10080, ge=5)
     guest_cookie_name: str = "studynote_guest_id"
     guest_cookie_max_age_days: int = Field(default=30, ge=1, le=365)
+    observability_admin_key: str = ""
 
     @model_validator(mode="after")
     def validate_production_secrets(self) -> "Settings":
-        """Fail fast if production runs with the insecure default JWT secret."""
-        if self.is_production and self.jwt_secret_key.startswith("dev-secret"):
-            raise ValueError("JWT_SECRET_KEY must be overridden in production.")
+        """Fail fast if production runs with a weak or placeholder JWT secret."""
+        if self.is_production:
+            secret = self.jwt_secret_key.strip()
+            lowered = secret.lower()
+            is_placeholder = (
+                lowered.startswith(("dev-secret", "dev-insecure", "change-me", "change-this"))
+                or "change-me" in lowered
+                or "change-this" in lowered
+                or "change-in-production" in lowered
+                or "placeholder" in lowered
+            )
+            if is_placeholder or len(secret) < 32:
+                raise ValueError("JWT_SECRET_KEY must be a strong random string (>= 32 chars) in production.")
         return self
 
     @property
